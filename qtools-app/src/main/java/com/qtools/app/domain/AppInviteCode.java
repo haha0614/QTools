@@ -3,7 +3,9 @@ package com.qtools.app.domain;
 import java.time.LocalDateTime;
 
 /**
- * 邀请码（表 app_invite_code）：{@code mode=invite} 注册时使用
+ * 邀请码（表 app_invite_code）
+ *
+ * 2026-11-30 起注册改为开放，不再需要邀请码；本实体保留仅为历史数据（老账号的来源记录）。
  *
  * @author qtools
  */

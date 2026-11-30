@@ -47,7 +47,7 @@ public class AppAuthController
     @Autowired
     private IAppClaimService appClaimService;
 
-    /** 注册（invite 模式必须带有效邀请码） */
+    /** 注册（用户名 + 密码；2026-11-30 起开放注册，不再需要邀请码） */
     @PostMapping("/register")
     public Map<String, Object> register(@RequestBody(required = false) String rawBody, HttpServletRequest request)
     {

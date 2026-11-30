@@ -230,9 +230,8 @@ qtools:
       issuer: qtools-app
       # 有效期（天）
       expireDays: 7
-    # 注册：invite 邀请码（私人站点默认）/ open 开放注册
+    # 注册：2026-11-30 起取消邀请码，一律开放注册（旧的 mode 配置已失效）
     register:
-      mode: invite
       # 预留：邮箱注册 / 手机号注册
       email: false
       phone: false

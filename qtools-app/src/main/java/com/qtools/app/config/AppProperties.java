@@ -128,26 +128,17 @@ public class AppProperties
         }
     }
 
-    /** 注册：{@code invite} 邀请码 / {@code open} 开放注册 */
+    /**
+     * 注册。2026-11-30 起取消邀请码：注册一律开放（{@code mode} 与 {@code isInviteMode()} 已删除）。
+     * 旧的 {@code qtools.app.register.mode} 配置即使还留着也不会生效。
+     */
     public static class Register
     {
-        private String mode = "invite";
-
         /** 预留：邮箱注册 */
         private boolean email = false;
 
         /** 预留：手机号注册 */
         private boolean phone = false;
-
-        public String getMode()
-        {
-            return mode;
-        }
-
-        public void setMode(String mode)
-        {
-            this.mode = mode;
-        }
 
         public boolean isEmail()
         {
@@ -167,12 +158,6 @@ public class AppProperties
         public void setPhone(boolean phone)
         {
             this.phone = phone;
-        }
-
-        /** 是否为邀请码注册模式 */
-        public boolean isInviteMode()
-        {
-            return "invite".equalsIgnoreCase(mode);
         }
     }
 

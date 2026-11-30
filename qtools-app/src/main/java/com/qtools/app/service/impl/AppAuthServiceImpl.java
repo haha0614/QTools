@@ -21,7 +21,6 @@ import com.qtools.app.domain.AppUserIdentity;
 import com.qtools.app.domain.AppUserToken;
 import com.qtools.app.domain.AppVerifyCode;
 import com.qtools.app.exception.AppException;
-import com.qtools.app.mapper.AppInviteCodeMapper;
 import com.qtools.app.mapper.AppUserIdentityMapper;
 import com.qtools.app.mapper.AppUserMapper;
 import com.qtools.app.mapper.AppUserTokenMapper;
@@ -98,9 +97,6 @@ public class AppAuthServiceImpl implements IAppAuthService
     private AppUserTokenMapper appUserTokenMapper;
 
     @Autowired
-    private AppInviteCodeMapper appInviteCodeMapper;
-
-    @Autowired
     private AppVerifyCodeMapper appVerifyCodeMapper;
 
     @Autowired
@@ -122,7 +118,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         String username = text(body.get("username"));
         String password = text(body.get("password"));
         String nickname = text(body.get("nickname"));
-        String inviteCode = text(body.get("inviteCode"));
+        // 2026-11-30：注册不再需要邀请码（开放注册）；老客户端即使带了 inviteCode 也忽略
 
         // 预留通道：现在一律 501，避免"提交了邮箱看起来成功、其实没绑上"
         if (text(body.get("email")) != null || text(body.get("phone")) != null)
@@ -143,28 +139,6 @@ public class AppAuthServiceImpl implements IAppAuthService
             throw AppException.badRequest("昵称最长 " + NICKNAME_MAX + " 个字符");
         }
 
-        boolean inviteMode = properties.getRegister().isInviteMode();
-        if (inviteMode)
-        {
-            if (inviteCode == null)
-            {
-                throw AppException.badRequest("邀请码不能为空");
-            }
-            if (inviteCode.length() > 32)
-            {
-                throw AppException.badRequest("邀请码无效或已用尽");
-            }
-            // 原子占用：不存在 / 已过期 / 次数已满 都在 SQL 的 where 里判定
-            if (appInviteCodeMapper.increaseUsedCount(inviteCode) <= 0)
-            {
-                throw AppException.badRequest("邀请码无效或已用尽");
-            }
-        }
-        else
-        {
-            inviteCode = null;
-        }
-
         if (appUserMapper.selectByUsername(username) != null)
         {
             throw AppException.conflict("用户名已存在");
@@ -174,9 +148,8 @@ public class AppAuthServiceImpl implements IAppAuthService
         user.setUsername(username);
         user.setNickname(nickname);
         user.setPasswordHash(passwordEncoder.encode(password));
-        // P5.79：邀请码只挡垃圾注册，不再等于「放行」——注册一律先进待审核队列
+        // P5.79：注册一律先进待审核队列（邀请码已于 2026-11-30 取消，不再作为放行条件）
         user.setStatus(AppUserGuard.STATUS_PENDING);
-        user.setInviteCode(inviteCode);
         user.setRegisterIp(trim(IpUtils.getIpAddr(request), 64));
         try
         {
@@ -195,8 +168,8 @@ public class AppAuthServiceImpl implements IAppAuthService
         identity.setVerified(1);
         appUserIdentityMapper.insert(identity);
 
-        log.info("用户端注册成功（待审核） userId={} username={} invite={} ip={}", user.getId(), username,
-                inviteMode ? "yes" : "no", user.getRegisterIp());
+        log.info("用户端注册成功（待审核） userId={} username={} ip={}", user.getId(), username,
+                user.getRegisterIp());
 
         // 注册成功**不发 token**：账号还没通过审核，任何登录态都不该被创建（前端据此提示等待审核）
         Map<String, Object> result = new LinkedHashMap<>();
