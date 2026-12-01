@@ -420,7 +420,9 @@ public class MediaReviewController
     private static String normalizeState(String state, boolean allowEmpty)
     {
         String value = state == null ? "" : state.trim().toLowerCase(Locale.ROOT);
-        if (value.isEmpty() && allowEmpty)
+        // 列表的「全部」用 state=all 表达：@RequestParam(defaultValue="pending") 会把空串还原成 pending，
+        // 所以不能靠「省略参数 / 传空串」表达不筛选（旧管理端 review.vue 的 radio 也是 value="all"）。
+        if (allowEmpty && (value.isEmpty() || "all".equals(value)))
         {
             return null;
         }
@@ -431,7 +433,7 @@ public class MediaReviewController
                 return value;
             }
         }
-        throw new ServiceException("state 只能是 pending / approved / rejected");
+        throw new ServiceException("state 只能是 pending / approved / rejected / all");
     }
 
     private static String text(Object value)
