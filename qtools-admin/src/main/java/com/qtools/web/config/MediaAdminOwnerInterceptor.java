@@ -26,6 +26,9 @@ import com.qtools.common.security.IAppTokenVerifier;
 /**
  * {@code /api/media/admin/**} 的站长认证桥（自托管口径，P7.x）
  *
+ * <p>【临时脚手架，随 Java 后端一起删除】这里只做「让 v2 页面可测」的最小认证适配，
+ * 不得在此文件或其配置里叠加业务规则；Go 单文件版用自己的鉴权后整段删除。
+ *
  * <p>为什么需要：这批接口原本只认若依后台 token（{@code @PreAuthorize("@ss.hasPermi('media:admin:*')")}），
  * 而 v2 管理端与站端共用<b>用户端账号</b>（app token）。自托管场景下站长只有一个账号，
  * 不该再让人记第二套后台账号，也不该把若依的菜单/角色体系搬进 v2。</p>

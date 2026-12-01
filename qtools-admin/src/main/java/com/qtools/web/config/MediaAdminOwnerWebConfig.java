@@ -10,6 +10,9 @@ import com.qtools.common.security.IAppTokenVerifier;
 /**
  * 站长桥的注册（与 {@link MediaGuestWebConfig} 相邻：同一个 {@code /api/media} 前缀下的另一种身份体系）
  *
+ * <p>【临时脚手架，随 Java 后端一起删除】只为让 v2 管理端页面可测；Go 单文件版落地后
+ * 与 {@link MediaAdminOwnerInterceptor} 一并删除，不得在这里叠加业务。</p>
+ *
  * <p>路径必须带 {@code /api}：{@link ApiPrefixConfig} 用 {@code addPathPrefix} 给自研模块加前缀，
  * 拦截器匹配的是请求路径而不是路由模板，漏了前缀就等于没注册。</p>
  *
