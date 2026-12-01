@@ -189,6 +189,28 @@ public class MediaStudioServiceImpl implements IMediaStudioService
     // ------------------------------------------------------------------ 管理端：绑定
 
     @Override
+    public List<Map<String, Object>> videoStudioBindings(String videoId)
+    {
+        if (videoId == null || videoId.trim().isEmpty())
+        {
+            throw MediaException.badRequest("missing video id");
+        }
+        List<Map<String, Object>> rows = mediaStudioMapper.selectStudioNodesByVideoId(videoId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (rows != null)
+        {
+            for (Map<String, Object> row : rows)
+            {
+                Map<String, Object> node = new LinkedHashMap<>();
+                node.put("id", row.get("id"));
+                node.put("name", row.get("name"));
+                out.add(node);
+            }
+        }
+        return out;
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> replaceVideoStudios(String videoId, List<Long> studioIds)
     {

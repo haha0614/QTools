@@ -1,0 +1,23 @@
+import { chromium } from 'playwright-core'
+const b = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--mute-audio','--no-sandbox'] })
+const page = await b.newPage({ viewport: { width: 1280, height: 800 } })
+await page.goto('http://localhost/media#play=c11b1aed039e', { waitUntil: 'networkidle' })
+await page.waitForSelector('.qtp-scrub-main', { timeout: 20000 })
+await page.waitForTimeout(1000)
+const s = await page.evaluate(() => { const r = document.querySelector('.mpn-side').getBoundingClientRect(); return { x: r.x + 120, y: r.y + 300 } })
+await page.mouse.move(s.x, s.y)
+await page.waitForTimeout(450)
+await page.screenshot({ path: 'E:/111/project/QTools/tmp/side-toggle-open.png', clip: { x: 820, y: 340, width: 300, height: 200 } })
+// 收起态
+const t = await page.evaluate(() => { const r = document.querySelector('.mpn-side-toggle').getBoundingClientRect(); return { x: r.x + 10, y: r.y + 32 } })
+await page.mouse.click(t.x, t.y)
+await page.waitForTimeout(600)
+const t2 = await page.evaluate(() => { const r = document.querySelector('.mpn-side-toggle').getBoundingClientRect(); return { x: r.x + 10, y: r.y + 32 } })
+await page.mouse.move(t2.x, t2.y)
+await page.waitForTimeout(450)
+await page.screenshot({ path: 'E:/111/project/QTools/tmp/side-toggle-collapsed.png', clip: { x: 1120, y: 340, width: 160, height: 200 } })
+// 复原成展开
+await page.mouse.click(t2.x, t2.y)
+await page.waitForTimeout(400)
+console.log('shots ok', await page.evaluate(() => localStorage.getItem('qt-player-side-open')))
+await b.close()

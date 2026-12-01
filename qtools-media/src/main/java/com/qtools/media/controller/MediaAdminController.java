@@ -1042,6 +1042,30 @@ public class MediaAdminController extends BaseController
     }
 
     /**
+     * 某视频当前的人物绑定（编辑弹层回填）：{@code [{id,name,alias,role}]}
+     *
+     * <p>与 {@code PUT /videos/{id}/persons} 成对；只读，不产生索引变更。</p>
+     */
+    @PreAuthorize("@ss.hasPermi('media:admin:list')")
+    @GetMapping("/video/{id}/persons")
+    public List<Map<String, Object>> videoPersons(@PathVariable("id") String id)
+    {
+        return mediaPersonService.videoPersonBindings(id);
+    }
+
+    /**
+     * 某视频当前的工作室绑定（编辑弹层回填）：{@code [{id,name}]}（不含已隐藏工作室）
+     *
+     * <p>与 {@code PUT /videos/{id}/studios} 成对；只读。</p>
+     */
+    @PreAuthorize("@ss.hasPermi('media:admin:list')")
+    @GetMapping("/video/{id}/studios")
+    public List<Map<String, Object>> videoStudios(@PathVariable("id") String id)
+    {
+        return mediaStudioService.videoStudioBindings(id);
+    }
+
+    /**
      * 给单条视频打补丁：body 支持全量与增量两种写法
      *
      * <table border="1">

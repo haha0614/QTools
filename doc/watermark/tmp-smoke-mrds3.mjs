@@ -1,0 +1,20 @@
+
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--mute-audio','--no-sandbox'] });
+const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+const p = await ctx.newPage();
+const bad = [];
+p.on('response', (r) => { if (r.status() >= 400) bad.push(r.status() + ' ' + r.url().replace('http://localhost', '').slice(0, 90)); });
+const out = {};
+await p.goto('http://localhost/tool/mrds', { waitUntil: 'domcontentloaded', timeout: 45000 });
+await p.waitForTimeout(6000);
+out.cardTitle = (await p.locator('.mr-card').first().innerText()).replace(/\s+/g, ' ').slice(0, 50);
+await p.locator('.mr-card').first().click({ timeout: 6000 });
+await p.waitForTimeout(7000);
+out.badDuringDetail = bad.slice(0, 6);
+out.sheetText = (await p.locator('.mr-sheet').first().innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 90);
+await p.locator('.mr-sheet-close').click({ timeout: 5000 }).catch(() => {});
+await p.waitForTimeout(2500);
+out.sheetVisibleAfterClose = await p.locator('.mr-sheet').first().isVisible().catch(() => 'gone');
+console.log(JSON.stringify(out, null, 1));
+await b.close();

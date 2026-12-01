@@ -531,6 +531,30 @@ public class MediaPersonServiceImpl implements IMediaPersonService
     // ------------------------------------------------------------------ 管理端：绑定
 
     @Override
+    public List<Map<String, Object>> videoPersonBindings(String videoId)
+    {
+        if (videoId == null || videoId.trim().isEmpty())
+        {
+            throw MediaException.badRequest("missing video id");
+        }
+        List<Map<String, Object>> rows = mediaPersonMapper.selectPersonActorsByVideoId(videoId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (rows != null)
+        {
+            for (Map<String, Object> row : rows)
+            {
+                Map<String, Object> node = new LinkedHashMap<>();
+                node.put("id", row.get("personId"));
+                node.put("name", row.get("name"));
+                node.put("alias", row.get("alias"));
+                node.put("role", row.get("role"));
+                out.add(node);
+            }
+        }
+        return out;
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> replaceVideoPersons(String videoId, List<Long> personIds, Map<Long, String> roles)
     {

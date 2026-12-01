@@ -36,6 +36,9 @@ public interface IMediaStudioService
     /** 全量替换某视频的工作室（{@code []} = 解除全部绑定），返回 {updated,id,studios} */
     Map<String, Object> replaceVideoStudios(String videoId, List<Long> studioIds);
 
+    /** 某视频的工作室绑定（只读；管理端编辑弹层回填用 {@code GET /api/media/admin/video/{id}/studios}） */
+    List<Map<String, Object>> videoStudioBindings(String videoId);
+
     // ------------------------------------------------------------------ 站端（只读）
 
     /** 站端清单（只出 hidden = 0）：{@code [{id,name,alias,useCount,videoCount}]} */

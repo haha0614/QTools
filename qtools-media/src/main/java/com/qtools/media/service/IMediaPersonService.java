@@ -121,6 +121,13 @@ public interface IMediaPersonService
     Map<String, Object> clearBg(Long id);
 
     /**
+     * 某视频的人物绑定（只读；管理端编辑弹层回填用 {@code GET /api/media/admin/video/{id}/persons}）
+     *
+     * @return {@code [{id,name,alias,role}]}，未绑定时空表
+     */
+    List<java.util.Map<String, Object>> videoPersonBindings(String videoId);
+
+    /**
      * 全量替换某视频的人物与角色
      * （管理端 {@code PUT /api/media/admin/videos/{id}/persons}、站端 {@code PUT /api/media/video/{id}/persons}）
      *
