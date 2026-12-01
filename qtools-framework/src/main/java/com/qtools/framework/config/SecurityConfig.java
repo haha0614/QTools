@@ -109,8 +109,13 @@ public class SecurityConfig
                     // SPA 单端口托管（M4-A）：管理端接口与框架接口保持过滤器级鉴权
                     // /api/app/admin/** = 用户端账号审核的后台接口（P5.79）：必须显式声明 authenticated，
                     // 否则会被下面 GET /** 的 permitAll 吞掉（GET 列表接口就成了匿名可读）
-                    .requestMatchers("/api/app/admin/**", "/api/media/admin/**", "/api/short/shortlink/**", "/system/**", "/monitor/**",
+                    .requestMatchers("/api/app/admin/**", "/api/short/shortlink/**", "/system/**", "/monitor/**",
                                      "/common/**", "/quartz/**", "/tool/gen/**", "/test/**").authenticated()
+                    // v2 管理端（自托管口径）：站长用用户端账号登录，由 MediaAdminOwnerInterceptor 在 MVC 层
+                    // 验 app token + owner 身份后放进 SecurityContext，再交给 @PreAuthorize 校验权限。
+                    // 这里必须显式 permitAll：下面 "/api/**" 的 authenticated 是过滤器级校验，拦在拦截器之前，
+                    // 否则 POST/PUT/DELETE 根本到不了桥接逻辑。
+                    .requestMatchers("/api/media/admin/**").permitAll()
                     // 其余 GET 交给前端路由与静态资源；未命中的路径由 MVC 返回 JSON 404，而不是被吞成 HTML
                     .requestMatchers(HttpMethod.GET, "/**").permitAll()
                     // 非 GET 的 /api 写操作仍默认鉴权
