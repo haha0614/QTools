@@ -43,5 +43,15 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         select max(mtime) from media_album where hidden = 0
     </select>
 
+    <!-- 站端编辑：改册名并置 title_pinned=1，重扫不再覆盖（与 MediaAdminMapper 同语义，独立给站端编辑服务用） -->
+    <update id="updateAlbumTitle">
+        update media_album set title = #{title}, title_pinned = 1 where id = #{id}
+    </update>
+
+    <!-- 站端编辑：改册备注；空串写 NULL，方便前端「清空」 -->
+    <update id="updateAlbumNote">
+        update media_album set note = nullif(#{note}, '') where id = #{id}
+    </update>
+
 </mapper>
 

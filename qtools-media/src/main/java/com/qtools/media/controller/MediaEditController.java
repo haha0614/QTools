@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.qtools.common.annotation.Anonymous;
 import com.qtools.media.exception.MediaException;
+import com.qtools.media.service.IMediaAlbumEditService;
 import com.qtools.media.service.IMediaEditPolicyService;
 import com.qtools.media.service.IMediaOrganizeService;
 import com.qtools.media.service.IMediaPersonCoverService;
@@ -65,6 +66,8 @@ import static com.qtools.media.support.MediaBodyParser.textValue;
  *   <li>{@code PUT /media/video/{id}/persons} 演员与角色全量替换（P5.3-A）</li>
  *   <li>{@code POST /media/videos/batch-meta} 批量补丁</li>
  *   <li>{@code PUT /media/video/{id}/synopsis} 作品简介 / 剧情梗概（P5.38）</li>
+ *   <li>{@code PUT /media/album/{id}} 改相册名（P6.102）</li>
+ *   <li>{@code PUT /media/album/{id}/note} 改相册备注（P6.102）</li>
  *   <li>{@code PUT /media/person/{id}/avatar} 手动指定人物头像（P5.48）</li>
  *   <li>{@code DELETE /media/person/{id}/avatar} 清除手动头像，回退三级自动（P5.48）</li>
  *   <li>{@code PUT /media/person/{id}/bg} 人物卡背景调整（缩放 / 偏移，P5.89 站长持久化）</li>
@@ -103,6 +106,10 @@ public class MediaEditController
     /** 作品简介自动生成（P5.47）：站端只用一个「⚡ 自动生成」按钮，业务全部在服务层 */
     @Autowired
     private IMediaSynopsisService mediaSynopsisService;
+
+    /** 站端相册编辑（P6.102）：改名 / 备注，SQL 与管理端同语义 */
+    @Autowired
+    private IMediaAlbumEditService mediaAlbumEditService;
 
     // ------------------------------------------------------------------ 读
 
@@ -373,6 +380,44 @@ public class MediaEditController
             throw MediaException.badRequest("synopsis 必填（null 或空串 = 清空）");
         }
         return mediaOrganizeService.updateVideoSynopsis(id, textValue(body.get("synopsis"), "synopsis"));
+    }
+
+    /**
+     * 站端改相册名：body {@code {title}} → {@code {id, title, titlePinned:true}}
+     *
+     * <p>SQL 与管理端 {@code PUT /api/media/admin/album/{id}} 同语义（同时置 {@code title_pinned=1}），
+     * 所以改名后重扫不会把名字改回去。空名 400、超 200 字 400、册不存在 404。</p>
+     */
+    @PutMapping("/album/{id}")
+    public Map<String, Object> renameAlbum(@PathVariable("id") String id,
+            @RequestBody(required = false) String rawBody)
+    {
+        mediaEditPolicyService.requireWritable();
+        Map<String, Object> body = parseObject(rawBody, true);
+        if (!body.containsKey("title"))
+        {
+            throw MediaException.badRequest("title 必填");
+        }
+        return mediaAlbumEditService.renameAlbum(id, stringValue(body.get("title")));
+    }
+
+    /**
+     * 站端改相册备注：body {@code {note}}（null 或空串 = 清空）→ {@code {id, note}}
+     *
+     * <p>{@code media_album.note} 列扫描端不覆盖，改完能扛住重扫；上限 1000 字（列宽）。
+     * 备注是相册级正文，单独一个接口，不塞进改名里。</p>
+     */
+    @PutMapping("/album/{id}/note")
+    public Map<String, Object> updateAlbumNote(@PathVariable("id") String id,
+            @RequestBody(required = false) String rawBody)
+    {
+        mediaEditPolicyService.requireWritable();
+        Map<String, Object> body = parseObject(rawBody, true);
+        if (!body.containsKey("note"))
+        {
+            throw MediaException.badRequest("note 必填（null 或空串 = 清空）");
+        }
+        return mediaAlbumEditService.updateNote(id, textValue(body.get("note"), "note"));
     }
 
     // ------------------------------------------------------------------ 作品简介自动生成（P5.47）
