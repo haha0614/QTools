@@ -319,14 +319,18 @@ func (s *Store) UpdateVideoMeta(ctx context.Context, id string, patch MetaPatch)
 		if err != nil {
 			return nil, err
 		}
+		// Java 是先删后校验（靠 @Transactional 回滚）；Go 没有事务，必须先校验再删，
+		// 否则未知标签 id 会把整片标签删空（与 Java 的最终结果一致，且不会丢数据）。
+		if len(full) > 0 {
+			if err := s.requireTagsExist(ctx, full); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := s.db.ExecContext(ctx,
 			`DELETE FROM media_video_tag WHERE video_id = ? AND tag_id IS NOT NULL`, r.id); err != nil {
 			return nil, err
 		}
 		if len(full) > 0 {
-			if err := s.requireTagsExist(ctx, full); err != nil {
-				return nil, err
-			}
 			if err := s.insertVideoTags(ctx, r.id, full); err != nil {
 				return nil, err
 			}

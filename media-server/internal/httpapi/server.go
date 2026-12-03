@@ -71,6 +71,9 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("GET /api/media/admin/review/summary", s.adminReviewSummary)
 	mux.HandleFunc("GET /api/media/admin/review/list", s.adminReviewList)
 	mux.HandleFunc("GET /api/media/admin/tags", s.adminTags)
+	mux.HandleFunc("GET /api/media/admin/video/{id}/meta", s.adminVideoMeta)
+	mux.HandleFunc("GET /api/media/admin/video/{id}/persons", s.adminVideoPersons)
+	mux.HandleFunc("GET /api/media/admin/video/{id}/studios", s.adminVideoStudios)
 
 	// 管理端写（第一段）
 	mux.HandleFunc("PUT /api/media/admin/rating-policy", s.adminUpdateRatingPolicy)
@@ -88,6 +91,9 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("POST /api/media/admin/persons", s.adminCreatePerson)
 	mux.HandleFunc("PUT /api/media/admin/persons/{id}", s.adminUpdatePerson)
 	mux.HandleFunc("DELETE /api/media/admin/persons/{id}", s.adminDeletePerson)
+	mux.HandleFunc("PUT /api/media/admin/video/{id}/meta", s.adminUpdateVideoMeta)
+	mux.HandleFunc("PUT /api/media/admin/videos/{id}/persons", s.adminUpdateVideoPersons)
+	mux.HandleFunc("PUT /api/media/admin/videos/{id}/studios", s.adminUpdateVideoStudios)
 
 	// 保存的筛选
 	mux.HandleFunc("GET /api/media/filters", s.listFilters)
