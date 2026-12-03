@@ -95,6 +95,14 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("PUT /api/media/admin/videos/{id}/persons", s.adminUpdateVideoPersons)
 	mux.HandleFunc("PUT /api/media/admin/videos/{id}/studios", s.adminUpdateVideoStudios)
 
+	// 回收站（仅站长）
+	mux.HandleFunc("DELETE /api/media/admin/trash/{kind}/{id}", s.adminTrashPurge)
+	mux.HandleFunc("POST /api/media/admin/trash/restore", s.adminTrashRestoreBody)
+	mux.HandleFunc("GET /api/media/admin/trash/stats", s.adminTrashStats)
+	mux.HandleFunc("GET /api/media/admin/trash", s.adminTrashPage)
+	mux.HandleFunc("POST /api/media/admin/restore/{kind}/{id}", s.adminTrashRestore)
+	mux.HandleFunc("DELETE /api/media/admin/{kind}/{id}", s.adminTrashDelete)
+
 	// 保存的筛选
 	mux.HandleFunc("GET /api/media/filters", s.listFilters)
 	mux.HandleFunc("POST /api/media/filters", s.saveFilter)
