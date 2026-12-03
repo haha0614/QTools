@@ -30,6 +30,16 @@ func main() {
 		jwtSecret = flag.String("jwt-secret", envOr("MEDIA_JWT_SECRET", ""), "app token secret (qtools.app.jwt.secret)")
 		jwtIssuer = flag.String("jwt-issuer", envOr("MEDIA_JWT_ISSUER", "qtools-app"), "app token issuer")
 		jwtDays   = flag.Int("jwt-expire-days", envIntOr("MEDIA_JWT_EXPIRE_DAYS", 7), "app token lifetime (days)")
+
+		// 扫描任务（对应 qtools.media.nodePath / scanScript / scanOutPath / scanArgs 与工具路径）
+		node         = flag.String("node", envOr("MEDIA_NODE", "E:/111/project/QTools/tools/node/node.exe"), "node path (qtools.media.nodePath)")
+		scanScript   = flag.String("scan-script", envOr("MEDIA_SCAN_SCRIPT", "E:/111/project/QTools/QTools/doc/media-import/scan-media.js"), "scan script (qtools.media.scanScript)")
+		scanOut      = flag.String("scan-out", envOr("MEDIA_SCAN_OUT", "E:/111/project/QTools/uploadPath/media-scan"), "scan workdir (qtools.media.scanOutPath)")
+		scanArgs     = flag.String("scan-args", envOr("MEDIA_SCAN_ARGS", "--root=E:/111/视频 --port=3307 --album-mode=prefix --secret=E:/111/project/QTools/QTools/qtools-admin/src/main/resources/secret.yml"), "extra scan args (qtools.media.scanArgs)")
+		ffmpeg       = flag.String("ffmpeg", envOr("MEDIA_FFMPEG", "E:/111/project/QTools/data/media/runtime/ffmpeg.exe"), "ffmpeg path (MS_FFMPEG)")
+		ffprobe      = flag.String("ffprobe", envOr("MEDIA_FFPROBE", "E:/111/project/QTools/data/media/runtime/ffprobe.exe"), "ffprobe path (MS_FFPROBE)")
+		mysqlClient  = flag.String("mysql", envOr("MEDIA_MYSQL", "E:/111/project/QTools/tools/mysql/bin/mysql.exe"), "mysql client path (MS_MYSQL)")
+		coverSuffix  = flag.String("cover-suffixes", envOr("MEDIA_COVER_SUFFIXES", "-封面,-cover,_cover,_封面"), "cover suffixes (MS_COVER_SUFFIXES)")
 	)
 	flag.Parse()
 
@@ -45,6 +55,13 @@ func main() {
 	}
 	defer st.Close()
 
+	// 与 Java 的 ApplicationReadyEvent 对齐：上次进程死在任务中间时，把遗留 running 行收尾
+	if n, err := st.FailRunningScans(ctx); err != nil {
+		log.Error("fail running scan jobs failed", "err", err)
+	} else if n > 0 {
+		log.Warn("回收遗留扫描任务", "count", n)
+	}
+
 	verifier := auth.New(*jwtSecret, *jwtIssuer)
 	if !verifier.Enabled() {
 		log.Warn("MEDIA_JWT_SECRET 未配置或不足 32 字节：登录态关闭，一切按游客处理")
@@ -52,7 +69,16 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.New(st, verifier, log, *jwtDays),
+		Handler: httpapi.New(st, verifier, log, *jwtDays, httpapi.ScanConfig{
+			NodePath:      *node,
+			ScanScript:    *scanScript,
+			ScanOutPath:   *scanOut,
+			ScanArgs:      *scanArgs,
+			FFmpeg:        *ffmpeg,
+			FFprobe:       *ffprobe,
+			MySQLClient:   *mysqlClient,
+			CoverSuffixes: *coverSuffix,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

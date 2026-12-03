@@ -20,11 +20,13 @@ type Server struct {
 	log        *slog.Logger
 	expireDays int
 	limiter    *loginLimiter
+	scan       *scanRunner
 }
 
 // New 构造 handler（Go 1.22 起的方法+路径模式）。
-func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays int) http.Handler {
+func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays int, scanCfg ScanConfig) http.Handler {
 	s := &Server{store: st, auth: verifier, log: log, expireDays: expireDays, limiter: newLoginLimiter()}
+	s.scan = &scanRunner{store: st, cfg: scanCfg, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 
@@ -102,6 +104,12 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("GET /api/media/admin/trash", s.adminTrashPage)
 	mux.HandleFunc("POST /api/media/admin/restore/{kind}/{id}", s.adminTrashRestore)
 	mux.HandleFunc("DELETE /api/media/admin/{kind}/{id}", s.adminTrashDelete)
+
+	// 扫描任务（仅站长；本期只接 scan 族，见合同 §7.14）
+	mux.HandleFunc("POST /api/media/admin/scan", s.scanStart)
+	mux.HandleFunc("GET /api/media/admin/scan/latest", s.scanLatest)
+	mux.HandleFunc("GET /api/media/admin/scan/list", s.scanList)
+	mux.HandleFunc("GET /api/media/admin/scan/{jobId}", s.scanGet)
 
 	// 保存的筛选
 	mux.HandleFunc("GET /api/media/filters", s.listFilters)
