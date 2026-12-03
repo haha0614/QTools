@@ -134,8 +134,14 @@ func (s *Server) adminReviewList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Java 的 @RequestParam(defaultValue = "pending") 在参数缺失或为空串时都落到 pending；
+	// 「全部」只能靠 state=all 表达（见 MediaReviewController.normalizeState）。
+	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	if state == "" {
+		state = "pending"
+	}
 	node, err := s.store.ReviewList(r.Context(), r.URL.Query().Get("type"),
-		r.URL.Query().Get("state"), r.URL.Query().Get("keyword"), page, size)
+		state, r.URL.Query().Get("keyword"), page, size)
 	if err != nil {
 		s.fail(w, err)
 		return

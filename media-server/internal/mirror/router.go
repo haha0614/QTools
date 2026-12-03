@@ -23,6 +23,10 @@ type Router struct {
 	MySQL    *sql.DB
 	SQLite   *sql.DB
 	ReadOnly bool
+
+	// OnCatalogWrite 在目录表写落 MySQL 成功之后回调，参数是这条语句涉及的目录表。
+	// 同步器拿它做"写后立刻刷镜像"；为 nil 时不通知。
+	OnCatalogWrite func(tables []string)
 }
 
 // ErrReadOnly：影子里的目录表不可写。
@@ -37,7 +41,28 @@ func (r *Router) ExecContext(ctx context.Context, query string, args ...any) (sq
 		}
 		return noopResult{}, nil
 	}
-	return r.MySQL.ExecContext(ctx, query, args...)
+	res, err := r.MySQL.ExecContext(ctx, query, args...)
+	if err == nil && catalog && r.OnCatalogWrite != nil {
+		if ts := catalogTables(query); len(ts) > 0 {
+			r.OnCatalogWrite(ts)
+		}
+	}
+	return res, err
+}
+
+var reStringLit = regexp.MustCompile(`'(?:[^']|'')*'|"(?:[^"]|"")*"`)
+
+// catalogTables 列出这条语句里出现的目录表（去重，保持出现顺序）。
+// 先去掉字符串字面量，免得把 'media_tag' 这种值当成表名去刷一遍。
+func catalogTables(query string) []string {
+	var out []string
+	for _, tok := range identRe.FindAllString(reStringLit.ReplaceAllString(query, "''"), -1) {
+		l := strings.ToLower(tok)
+		if slices.Contains(Catalog, l) && !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // QueryContext 见 Router 的说明。

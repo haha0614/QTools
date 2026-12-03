@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"qtools/media-server/internal/auth"
+	"qtools/media-server/internal/mirror"
 	"qtools/media-server/internal/shadow"
 	"qtools/media-server/internal/store"
 )
@@ -152,6 +153,10 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	// 影子双读开着时带上计数（requests / same / diffs / errors / nonJSON / skipped）
 	if st := shadow.Snapshot(); st != nil {
 		body["shadow"] = st
+	}
+	// read 模式（目录读走 SQLite）时带上同步新鲜度：pending / lagSeconds / stale / lastError
+	if ms := mirror.CurrentSync(); ms != nil {
+		body["mirror"] = ms
 	}
 	writeJSON(w, http.StatusOK, body)
 }

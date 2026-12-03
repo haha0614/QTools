@@ -33,6 +33,15 @@ func (s *Store) AlbumDetail(ctx context.Context, id string, includeMissing bool)
 	if err != nil {
 		return nil, err
 	}
+	// 站端闸门（与 Java MediaGuestAccessServiceImpl.albumBlocked 同口径）：
+	//   ① 册内任一张图落在收紧的库根下 → 整册不可见；
+	//   ② 分级有收紧时，一张访客可见的图都没有 → 整册不可见（P6.25：册级从一票否决降为默认值）。
+	// 整册不可见一律按「不存在」回 404，不泄露「这有一本受限的册」。
+	if blocked, err := s.guestBlocksAlbum(ctx, id, vis); err != nil {
+		return nil, err
+	} else if blocked {
+		return nil, ErrNotFound
+	}
 
 	photoSQL := `SELECT p.seq, p.rel_path, p.is_big, p.content_hash, p.content_rating
 	FROM media_photo p JOIN media_album al ON al.id = p.album_id AND al.hidden = 0
@@ -128,4 +137,52 @@ func (s *Store) albumPersonNames(ctx context.Context, albumID string) ([]string,
 		}
 	}
 	return out, rows.Err()
+}
+
+// guestBlocksAlbum 是 Java MediaGuestAccessServiceImpl.albumBlocked 的移植：
+// 库根收紧整册隐藏，分级收紧按「还有没有一张可见的图」判（与 person.go 里的 albumBlocked(albumID, note) 无关）。
+func (s *Store) guestBlocksAlbum(ctx context.Context, id string, vis *visibility) (bool, error) {
+	if len(vis.hiddenRoots) > 0 {
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT root_id FROM media_photo WHERE album_id = ?`, id)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var root sql.NullInt64
+			if err := rows.Scan(&root); err != nil {
+				rows.Close()
+				return false, err
+			}
+			if vis.rootHidden(root) {
+				rows.Close()
+				return true, nil
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return false, err
+		}
+		rows.Close()
+	}
+	if len(vis.hiddenRatings) == 0 {
+		return false, nil
+	}
+	// 与 Java MediaGuestMapper.countVisiblePhotosOfAlbum 同一条口径：
+	// missing=0、hidden=0、审核 approved，生效档 = 图级优先（coalesce(p.content_rating, a.content_rating)）
+	marks := make([]string, 0, len(vis.hiddenRatings))
+	args := make([]any, 0, len(vis.hiddenRatings)+1)
+	args = append(args, id)
+	for r := range vis.hiddenRatings {
+		marks = append(marks, "?")
+		args = append(args, r)
+	}
+	sqlText := `SELECT COUNT(*) FROM media_photo p JOIN media_album a ON a.id = p.album_id
+		WHERE p.album_id = ? AND COALESCE(p.missing, 0) = 0 AND COALESCE(p.hidden, 0) = 0
+		  AND (p.review_state IS NULL OR p.review_state = 'approved')
+		  AND COALESCE(p.content_rating, a.content_rating) NOT IN (` + strings.Join(marks, ",") + ")"
+	var n int
+	if err := s.db.QueryRowContext(ctx, sqlText, args...).Scan(&n); err != nil {
+		return false, err
+	}
+	return n <= 0, nil
 }

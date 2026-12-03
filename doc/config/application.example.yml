@@ -36,10 +36,14 @@ qtools:
     # ---- Go 媒体站（tools/media-server.exe）的 SQLite 镜像；Java 不读这两项 ----
     #   sqlitePath  镜像文件；不配 = 缩略图目录旁的 catalog.sqlite
     #   sqliteMode  off（默认，不碰镜像）| shadow（目录读请求在 MySQL 与 SQLite 各跑一遍并比对，
-    #               对外应答仍来自 MySQL）| read（目录读改由镜像提供；尚未开放，见合同 §7.16）
+    #               对外应答仍来自 MySQL）| read（目录读改由镜像提供，账号 / 收藏 / 最近仍走 MySQL；
+    #               见合同 §7.17）
+    #   sqliteSyncSeconds  read 模式的同步节奏（默认 5）：Go 目录写落 MySQL 后立刻刷新受影响表，
+    #               后台按这个间隔 CHECKSUM TABLE 轮询 20 张表，兜住 Java / 脚本的写入
     #   一次性：media-server -sqlite-import（导入）/ -sqlite-verify（导入并逐行校验）
     sqlitePath: 'D:/project/QTools-All/data/media/catalog.sqlite'
     sqliteMode: 'off'
+    sqliteSyncSeconds: 5
     thumbScript: 'D:/project/QTools-All/QTools/doc/media-import/build-thumbs.js'
     thumbArgs: '--root="D:/Audio and Video/yellow" --thumbs="D:/project/QTools-All/data/media/thumbs" --port=3307 --secret=D:/project/QTools-All/QTools/qtools-admin/src/main/resources/secret.yml'
     tagNormalizeScript: 'D:/project/QTools-All/QTools/doc/media-import/normalize-tags.js'

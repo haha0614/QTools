@@ -74,6 +74,7 @@ func main() {
 		sqliteMode   = flag.String("sqlite-mode", envOr("MEDIA_SQLITE_MODE", ""), "off|shadow|read (qtools.media.sqliteMode; default off)")
 		sqliteImport = flag.Bool("sqlite-import", false, "import the MySQL catalog into the SQLite mirror, then exit")
 		sqliteVerify = flag.Bool("sqlite-verify", false, "import, then verify row by row and print a report, then exit")
+		syncSeconds  = flag.Int("sqlite-sync-interval", envIntOr("MEDIA_SQLITE_SYNC_SECONDS", 0), "sqlite mirror poll interval in seconds (qtools.media.sqliteSyncSeconds; default 5)")
 
 		// 与 Java 同源的配置：-config 可重复给出（先 application.yml 再 secret.yml，后者覆盖前者）
 		home    = flag.String("home", os.Getenv("QTOOLS_HOME"), "qtools.home (overrides the yml value; expands ${qtools.home:...})")
@@ -159,8 +160,15 @@ func main() {
 		log.Error(err.Error())
 		os.Exit(1)
 	}
+	syncInterval := time.Duration(*syncSeconds) * time.Second
+	if !explicit["sqlite-sync-interval"] && os.Getenv("MEDIA_SQLITE_SYNC_SECONDS") == "" && media.SQLiteSyncSeconds > 0 {
+		syncInterval = time.Duration(media.SQLiteSyncSeconds) * time.Second
+	}
+	if syncInterval <= 0 {
+		syncInterval = 5 * time.Second
+	}
 	if sqliteModeVal != mirror.ModeOff {
-		log.Info("sqlite mirror", "mode", sqliteModeVal, "file", sqlitePath)
+		log.Info("sqlite mirror", "mode", sqliteModeVal, "file", sqlitePath, "syncInterval", syncInterval)
 	}
 	if *sqliteImport || *sqliteVerify {
 		os.Exit(sqliteOneShot(log, *dsn, sqlitePath, *sqliteVerify))
@@ -188,18 +196,38 @@ func main() {
 		log.Warn("MEDIA_JWT_SECRET 未配置或不足 32 字节：登录态关闭，一切按游客处理")
 	}
 
-	var handler http.Handler = httpapi.New(st, verifier, log, *jwtDays, scan)
-	lite := startMirror(ctx, log, *dsn, st, sqlitePath, sqliteModeVal)
+	lite, syncer := startMirror(ctx, log, *dsn, sqlitePath, sqliteModeVal, syncInterval)
 	if lite != nil {
 		defer lite.Close()
+	}
+	if syncer != nil {
+		defer syncer.Close()
+	}
+
+	var handler http.Handler
+	switch {
+	case syncer != nil:
+		// read：目录读走镜像，目录写落 MySQL 后立刻刷镜像；其余语句（账号 / 用户数据 / 扫描任务）仍走 MySQL
+		router := &mirror.Router{
+			MySQL:  st.MySQL(),
+			SQLite: lite,
+			OnCatalogWrite: func(tables []string) {
+				syncer.SyncNow(ctx, tables)
+			},
+		}
+		handler = httpapi.New(st.Shadow(router), verifier, log, *jwtDays, scan)
+		log.Info("sqlite mirror read mode", "file", sqlitePath)
+	case lite != nil:
 		// 影子实例：同一个 Server 换数据源——只涉及目录表的 SQL 走 SQLite，其余（账号 / 用户数据）仍走 MySQL
 		mirrorStore := st.Shadow(&mirror.Router{MySQL: st.MySQL(), SQLite: lite, ReadOnly: true})
 		mirrorHandler := httpapi.New(mirrorStore, verifier, log, *jwtDays, scan)
-		sh := shadow.New(handler, mirrorHandler, log)
+		sh := shadow.New(httpapi.New(st, verifier, log, *jwtDays, scan), mirrorHandler, log)
 		// 两边各自构建索引，built（构建时刻）必然不同，不比
 		sh.IgnoreKey("/api/media/index", "built")
 		handler = sh
 		log.Info("sqlite mirror shadow mode", "file", sqlitePath)
+	default:
+		handler = httpapi.New(st, verifier, log, *jwtDays, scan)
 	}
 
 	srv := &http.Server{
@@ -286,25 +314,24 @@ func sqliteOneShot(log *slog.Logger, dsn, file string, verify bool) int {
 	return 0
 }
 
-// startMirror 按配置准备 SQLite 镜像：mode=shadow 时启动即整表重导一次（0.4 秒量级）再打开，
-// 保证影子比对开始时镜像是新鲜的；之后 MySQL 侧若被 Java / 脚本改了，镜像不会跟（同步在 phase 4.3）。
-// 返回 nil 表示没有启用镜像。镜像里的写一律不允许：事实源仍是 MySQL。
-func startMirror(ctx context.Context, log *slog.Logger, dsn string, st *store.Store, sqlitePath string, mode mirror.Mode) *sql.DB {
+// startMirror 按配置准备 SQLite 镜像。
+//
+//   - shadow：启动即整表重导一次（0.4 秒量级）再打开，影子比对从新鲜镜像开始；不做增量同步。
+//   - read：重导 → 打开 → 起同步器（本进程写后立刻刷 + CHECKSUM 轮询外部写），返回 lite 与 syncer。
+//
+// 返回 (nil, nil) 表示没有启用镜像。事实源仍是 MySQL：镜像只负责读。
+func startMirror(ctx context.Context, log *slog.Logger, dsn, sqlitePath string, mode mirror.Mode, interval time.Duration) (*sql.DB, *mirror.Syncer) {
 	if mode == mirror.ModeOff {
-		return nil
+		return nil, nil
 	}
-	if mode == mirror.ModeRead {
-		log.Error("sqlite-mode=read（目录读改由镜像提供）还没开放：这是用户可见的变化，要先同步与确认，见合同 §7.16")
-		os.Exit(1)
-	}
-	// 导入要的是文本协议连接（不能带 parseTime），与 -sqlite-import 同一个口径
+	// 导入要的是文本协议连接（不能带 parseTime），与 -sqlite-import 同一个口径。
+	// read 模式下这条连接还要留给同步器做增量刷新，所以只有 shadow 在这里关它。
 	my, err := sql.Open("mysql", withoutParseTime(dsn))
 	if err != nil {
 		log.Error("open mysql (text protocol) failed", "err", err)
 		os.Exit(1)
 	}
-	defer my.Close()
-	my.SetMaxOpenConns(2)
+	my.SetMaxOpenConns(3)
 	stats, err := mirror.Import(ctx, my, sqlitePath, mirror.Catalog)
 	if err != nil {
 		log.Error("sqlite import failed", "err", err)
@@ -317,7 +344,23 @@ func startMirror(ctx context.Context, log *slog.Logger, dsn string, st *store.St
 	}
 	lite.SetMaxOpenConns(4)
 	log.Info("sqlite mirror imported", "file", sqlitePath, "tables", stats.Tables, "rows", stats.Rows, "costMs", stats.Duration.Milliseconds())
-	return lite
+	if mode == mirror.ModeShadow {
+		_ = my.Close()
+		return lite, nil
+	}
+
+	syncer, err := mirror.NewSyncer(ctx, my, lite, interval, log)
+	if err != nil {
+		log.Error("start sqlite syncer failed", "err", err)
+		os.Exit(1)
+	}
+	// 导入已完成，此刻记一次基线：之后比出来的差异才是「导入之后别人改的」
+	if err := syncer.Prime(ctx); err != nil {
+		log.Error("prime sqlite syncer failed", "err", err)
+		os.Exit(1)
+	}
+	go syncer.Run(ctx)
+	return lite, syncer
 }
 
 // withoutParseTime 从 MySQL DSN 里去掉 parseTime 参数（它可能在 ? 后的第一位，也可能在中间或最后）。

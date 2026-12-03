@@ -66,6 +66,8 @@ func Register() error {
 // Open 打开（或新建）一个 SQLite 文件。
 //
 //   - journal_mode=WAL：后台同步写的时候读不被阻塞（切读之后要靠它）
+//   - temp_store=MEMORY：建索引排序不走临时文件。Windows 上服务/受限进程的 TEMP 可能不可写，
+//     真机上踩过 "unable to open database file (14)"（建 media_photo 索引时溢出到临时文件）
 //   - _timezone=Local：DATETIME 列读出来是 time.Time 并按本机时区解释（MySQL 存的就是本地时间）
 //
 // 并发由调用方按用途限制：只读用默认连接池；导入时 SetMaxOpenConns(1)。
@@ -74,7 +76,7 @@ func Open(file string) (*sql.DB, error) {
 		return nil, err
 	}
 	dsn := (&url.URL{Scheme: "file", Opaque: filepath.ToSlash(file)}).String() +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)" +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(2)" +
 		"&_pragma=foreign_keys(OFF)&_timezone=Local"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

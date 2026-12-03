@@ -34,6 +34,8 @@ type Media struct {
 	SQLitePath    string // qtools.media.sqlitePath：SQLite 镜像文件
 	SQLiteMode    string // qtools.media.sqliteMode：off / shadow / read
 
+	SQLiteSyncSeconds int // qtools.media.sqliteSyncSeconds：read 模式轮询外部写的间隔（秒）
+
 	ScanTimeoutMinutes     int // type=full
 	MaintainTimeoutMinutes int // backfill-hash / fix-poster
 	DeriveTimeoutMinutes   int // 其余 mode（thumb / sprite / preview / gc）
@@ -114,6 +116,7 @@ func Load(paths []string, homeFlag string) (*File, error) {
 	}
 
 	m.CoverSuffixes = listOf(root, "qtools", "media", "scan", "coverSuffixes")
+	m.SQLiteSyncSeconds = intOf(root, "qtools", "media", "sqliteSyncSeconds")
 	m.ScanTimeoutMinutes = intOf(root, "qtools", "media", "scanTimeoutMinutes")
 	m.MaintainTimeoutMinutes = intOf(root, "qtools", "media", "maintainTimeoutMinutes")
 	m.DeriveTimeoutMinutes = intOf(root, "qtools", "media", "deriveTimeoutMinutes")

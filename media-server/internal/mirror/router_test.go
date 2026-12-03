@@ -67,3 +67,17 @@ func TestRouterReadOnlyWrites(t *testing.T) {
 		t.Fatalf("mixed write should be a no-op success, got %v", err)
 	}
 }
+
+func TestCatalogTables(t *testing.T) {
+	got := catalogTables("UPDATE media_video v JOIN media_video_tag t ON t.video_id = v.id SET v.rating = ? WHERE t.tag_id = ?")
+	want := []string{"media_video", "media_video_tag"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("catalogTables = %v, 期望 %v", got, want)
+	}
+	if got := catalogTables("UPDATE app_user SET name = 'media_tag', note = 'media_video'"); len(got) != 0 {
+		t.Fatalf("字符串字面量里的表名不算：%v", got)
+	}
+	if got := catalogTables("DELETE FROM media_scan_job"); len(got) != 0 {
+		t.Fatalf("非目录表不该命中：%v", got)
+	}
+}

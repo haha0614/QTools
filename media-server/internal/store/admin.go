@@ -459,7 +459,7 @@ func (s *Store) fillAdminVideoRefs(ctx context.Context, ids []string, nodes []ma
 	}
 	byVideo := map[string][]map[string]any{}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT a.video_id, a.person_id, p.name FROM media_video_actor a
+		`SELECT a.video_id, a.person_id, p.name, a.role FROM media_video_actor a
 		 JOIN media_person p ON p.id = a.person_id
 		 WHERE a.video_id IN (`+ph+`) ORDER BY a.video_id ASC, a.role IS NULL, a.role ASC, p.name ASC`, args...)
 	if err != nil {
@@ -469,11 +469,16 @@ func (s *Store) fillAdminVideoRefs(ctx context.Context, ids []string, nodes []ma
 		var vid string
 		var pid int64
 		var name string
-		if err := rows.Scan(&vid, &pid, &name); err != nil {
+		var role sql.NullString
+		if err := rows.Scan(&vid, &pid, &name, &role); err != nil {
 			rows.Close()
 			return err
 		}
-		byVideo[vid] = append(byVideo[vid], map[string]any{"id": pid, "name": name})
+		node := map[string]any{"id": pid, "name": name}
+		if role.Valid {
+			node["role"] = role.String
+		}
+		byVideo[vid] = append(byVideo[vid], node)
 	}
 	rows.Close()
 
