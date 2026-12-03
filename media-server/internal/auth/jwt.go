@@ -5,9 +5,12 @@
 package auth
 
 import (
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -80,4 +83,36 @@ func BearerToken(header string) string {
 		return ""
 	}
 	return strings.TrimSpace(header[7:])
+}
+
+// Issue 签发 app token（HS256，claim 与 Java AppJwtService 一致）。
+func (v *Verifier) Issue(userID int64, expireDays int) (token, jti string, expiresAt time.Time, expiresIn int64, err error) {
+	if !v.Enabled() {
+		return "", "", time.Time{}, 0, ErrDisabled
+	}
+	if expireDays <= 0 {
+		expireDays = 7
+	}
+	now := time.Now()
+	exp := now.Add(time.Duration(expireDays) * 24 * time.Hour)
+	jti = newUUID()
+	claims := jwt.MapClaims{
+		"sub":   strconv.FormatInt(userID, 10),
+		"jti":   jti,
+		"iss":   v.issuer,
+		"scope": "app",
+		"iat":   now.Unix(),
+		"exp":   exp.Unix(),
+	}
+	token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(v.secret)
+	return token, jti, exp, int64(expireDays) * 86400, err
+}
+
+// newUUID 生成 v4 UUID（app_user_token.token_id 是 char(36)）。
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

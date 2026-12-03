@@ -15,14 +15,16 @@ import (
 
 // Server 持有依赖。
 type Server struct {
-	store *store.Store
-	auth  *auth.Verifier
-	log   *slog.Logger
+	store      *store.Store
+	auth       *auth.Verifier
+	log        *slog.Logger
+	expireDays int
+	limiter    *loginLimiter
 }
 
 // New 构造 handler（Go 1.22 起的方法+路径模式）。
-func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger) http.Handler {
-	s := &Server{store: st, auth: verifier, log: log}
+func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays int) http.Handler {
+	s := &Server{store: st, auth: verifier, log: log, expireDays: expireDays, limiter: newLoginLimiter()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 
@@ -37,6 +39,10 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger) http.Handle
 
 	// 账号态 / 用户数据
 	mux.HandleFunc("GET /api/app/auth/me", s.appMe)
+	mux.HandleFunc("POST /api/app/auth/register", s.register)
+	mux.HandleFunc("POST /api/app/auth/login", s.login)
+	mux.HandleFunc("POST /api/app/auth/logout", s.logout)
+	mux.HandleFunc("POST /api/app/auth/claim", s.claim)
 	mux.HandleFunc("GET /api/media/user", s.mediaUser)
 	mux.HandleFunc("GET /api/media/me", s.mediaMe)
 	mux.HandleFunc("POST /api/media/fav", s.addFavorite)
@@ -46,6 +52,16 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger) http.Handle
 	mux.HandleFunc("GET /api/media/recent/list", s.recentList)
 	mux.HandleFunc("POST /api/media/user/sync", s.syncUser)
 	mux.HandleFunc("GET /api/media/edit-policy", s.editPolicy)
+
+	// 管理端只读（仅站长）
+	mux.HandleFunc("GET /api/media/admin/roots", s.adminRoots)
+	mux.HandleFunc("GET /api/media/admin/rating-policy", s.adminRatingPolicy)
+	mux.HandleFunc("GET /api/media/admin/studios", s.adminStudios)
+	mux.HandleFunc("GET /api/media/admin/persons", s.adminPersons)
+	mux.HandleFunc("GET /api/media/admin/videos", s.adminVideos)
+	mux.HandleFunc("GET /api/media/admin/review/summary", s.adminReviewSummary)
+	mux.HandleFunc("GET /api/media/admin/review/list", s.adminReviewList)
+	mux.HandleFunc("GET /api/media/admin/tags", s.adminTags)
 
 	// 保存的筛选
 	mux.HandleFunc("GET /api/media/filters", s.listFilters)

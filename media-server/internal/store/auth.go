@@ -15,18 +15,24 @@ import (
 // 与 Java AppTokenVerifier 同口径：签名/iss/scope/exp（auth 包）+ 会话未撤销未过期
 // （app_user_token）+ 账号未封禁且审核通过（app_user）。
 func (s *Store) Authenticate(ctx context.Context, verifier *auth.Verifier, token string) int64 {
+	userID, _ := s.AuthenticateSession(ctx, verifier, token)
+	return userID
+}
+
+// AuthenticateSession 同 Authenticate，但把 jti 一起返回（登出要撤销当前会话）。
+func (s *Store) AuthenticateSession(ctx context.Context, verifier *auth.Verifier, token string) (int64, string) {
 	if token == "" || verifier == nil || !verifier.Enabled() {
-		return 0
+		return 0, ""
 	}
 	claims, err := verifier.Verify(token)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	var valid int
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM app_user_token
 		  WHERE token_id = ? AND revoked = 0 AND expires_at > NOW()`, claims.JTI).Scan(&valid); err != nil || valid <= 0 {
-		return 0
+		return 0, ""
 	}
 	var (
 		status sql.NullString
@@ -35,16 +41,16 @@ func (s *Store) Authenticate(ctx context.Context, verifier *auth.Verifier, token
 	err = s.db.QueryRowContext(ctx, `SELECT status, banned FROM app_user WHERE id = ?`, claims.UserID).
 		Scan(&status, &banned)
 	if err == sql.ErrNoRows || err != nil {
-		return 0
+		return 0, ""
 	}
 	if banned.Valid && banned.Bool {
-		return 0
+		return 0, ""
 	}
 	st := strings.TrimSpace(status.String)
 	if st != "" && !strings.EqualFold(st, "approved") {
-		return 0
+		return 0, ""
 	}
-	return claims.UserID
+	return claims.UserID, claims.JTI
 }
 
 // RoleOf 返回归一化角色：owner / user；未登录返回空串。

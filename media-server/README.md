@@ -23,8 +23,9 @@
 | `GET/POST /api/media/filters`、`DELETE /filters/{id}` | ✅ 同名覆盖、4KB 上限 |
 | 播放列表（列表 / 详情 / 建 / 改 / 删 / 加条目 / 移出） | ✅ 复数与单数路径都认 |
 | `GET /api/media/edit-policy` | ✅ 站长恒可写；写闸门同 Java |
-| 登录 / 注册 / 登出 / claim | ⏳ phase 3b（需 BCrypt 与账号写流程） |
-| 管理端只读列表 | ⏳ phase 3b |
+| `POST /api/app/auth/register` / `login` / `logout` / `claim` | ✅ BCrypt(cost10)、限流 5 次/10 分钟、会话写入/撤销 |
+| 管理端只读：`admin/roots`、`rating-policy`、`studios`、`persons`、`videos`、`review`、`tags` | ✅ 仅站长；失败体 `{code,msg}` |
+| 管理端写接口（库根/工作室/人物/评级/审核/回收站/扫描） | ⏳ phase 3c |
 | SQLite 存储 | ⏳ phase 4（目前读现有 MySQL） |
 | Vue `dist` 嵌入 exe | ⏳ phase 5 |
 
@@ -61,6 +62,7 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 | `-thumbs` | `MEDIA_THUMBS` | `<repo>/data/media/thumbs` | `qtools.media.thumbsPath` |
 | `-jwt-secret` | `MEDIA_JWT_SECRET` | 空 | `qtools.app.jwt.secret`（secret.yml） |
 | `-jwt-issuer` | `MEDIA_JWT_ISSUER` | `qtools-app` | `qtools.app.jwt.issuer` |
+| `-jwt-expire-days` | `MEDIA_JWT_EXPIRE_DAYS` | `7` | `qtools.app.jwt.expireDays` |
 
 - 默认端口 **8091**，不碰 8080 的 Java 站；切流前只做对照验证。
 - DSN 里的密码是本地开发库默认值，正式部署用环境变量覆盖。
@@ -75,8 +77,8 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 - **头像裁剪**：Go 用标准库解码 + 裁剪（优先原图，失败退回 `pv`/`p`），输出 JPEG q90；Java 用 `MediaAvatarCrop`（ImageIO/ffmpeg）。两者裁出的字节不同，裁切区域一致。
 - **错误响应**：`{"error":"not found"}` / `{"error":"forbidden"}` 与 Java 同形；`Content-Type` 为 `application/json;charset=utf-8`。
 - **鉴权只做校验**：有效 token → 账号态（数据键 `u:<id>`）；无 token / 无效 token → 游客（站端匿名必须可用，不报 401）。
-- **账号写流程未实现**：登录 / 注册 / 登出 / claim 仍由 Java 提供（phase 3b）。Go 只校验既有 token，
-  因此「先用 Java 登录拿 token、再用 Go 读数据」可以工作；完全脱离 Java 前必须补 3b。
+- **账号写流程已实现**：注册（pending）/ 登录（BCrypt + 限流）/ 登出（撤销 jti）/ 认领设备。
+  Go 与 Java 的 bcrypt 哈希、token 双向互通（互测通过）；邮箱/手机号注册与登录仍 501（与 Java 一致）。
 - **`views`（人物四视图封面）**：本机没有 `media_person_cover` 表，Java 也不输出该键；Go 暂不实现，待表落地后补。
 - **`POST /api/media/user`（合并式批量写）**：v2 页面不用，暂未实现；单条收藏 / 最近浏览已覆盖。
 

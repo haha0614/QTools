@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ func main() {
 		thumbs = flag.String("thumbs", envOr("MEDIA_THUMBS", "E:/111/project/QTools/data/media/thumbs"), "thumbs path (qtools.media.thumbsPath)")
 		jwtSecret = flag.String("jwt-secret", envOr("MEDIA_JWT_SECRET", ""), "app token secret (qtools.app.jwt.secret)")
 		jwtIssuer = flag.String("jwt-issuer", envOr("MEDIA_JWT_ISSUER", "qtools-app"), "app token issuer")
+		jwtDays   = flag.Int("jwt-expire-days", envIntOr("MEDIA_JWT_EXPIRE_DAYS", 7), "app token lifetime (days)")
 	)
 	flag.Parse()
 
@@ -49,7 +51,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.New(st, verifier, log),
+		Handler:           httpapi.New(st, verifier, log, *jwtDays),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -69,6 +71,16 @@ func main() {
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envIntOr(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
 	}
 	return def
 }
