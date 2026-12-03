@@ -25,7 +25,8 @@
 | `GET /api/media/edit-policy` | ✅ 站长恒可写；写闸门同 Java |
 | `POST /api/app/auth/register` / `login` / `logout` / `claim` | ✅ BCrypt(cost10)、限流 5 次/10 分钟、会话写入/撤销 |
 | 管理端只读：`admin/roots`、`rating-policy`、`studios`、`persons`、`videos`、`review`、`tags` | ✅ 仅站长；失败体 `{code,msg}` |
-| 管理端写接口（库根/工作室/人物/评级/审核/回收站/扫描） | ⏳ phase 3c |
+| 管理端写：`PUT rating-policy`、库根 CRUD、视频/相册评级、批量评级、审核状态/采纳 | ✅ phase 3c-1 |
+| 管理端写：工作室 / 人物 CRUD、回收站恢复、扫描任务、编辑弹层 | ⏳ phase 3c-2 |
 | SQLite 存储 | ⏳ phase 4（目前读现有 MySQL） |
 | Vue `dist` 嵌入 exe | ⏳ phase 5 |
 
