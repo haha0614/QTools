@@ -53,6 +53,15 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("POST /api/media/user/sync", s.syncUser)
 	mux.HandleFunc("GET /api/media/edit-policy", s.editPolicy)
 
+	// 站端编辑
+	mux.HandleFunc("GET /api/media/tags", s.stationTags)
+	mux.HandleFunc("GET /api/media/video/{id}/meta", s.stationVideoMeta)
+	mux.HandleFunc("PUT /api/media/video/{id}/meta", s.stationUpdateVideoMeta)
+	mux.HandleFunc("GET /api/media/video/{id}/synopsis", s.stationVideoSynopsis)
+	mux.HandleFunc("PUT /api/media/video/{id}/synopsis", s.stationUpdateVideoSynopsis)
+	mux.HandleFunc("PUT /api/media/album/{id}", s.stationUpdateAlbum)
+	mux.HandleFunc("PUT /api/media/album/{id}/note", s.stationUpdateAlbumNote)
+
 	// 管理端只读（仅站长）
 	mux.HandleFunc("GET /api/media/admin/roots", s.adminRoots)
 	mux.HandleFunc("GET /api/media/admin/rating-policy", s.adminRatingPolicy)
