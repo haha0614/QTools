@@ -73,6 +73,12 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("POST /api/media/admin/rating/batch", s.adminRatingBatch)
 	mux.HandleFunc("POST /api/media/admin/review/state", s.adminReviewState)
 	mux.HandleFunc("POST /api/media/admin/review/inbound/approve", s.adminReviewInboundApprove)
+	mux.HandleFunc("POST /api/media/admin/studios", s.adminCreateStudio)
+	mux.HandleFunc("PUT /api/media/admin/studios/{id}", s.adminUpdateStudio)
+	mux.HandleFunc("DELETE /api/media/admin/studios/{id}", s.adminDeleteStudio)
+	mux.HandleFunc("POST /api/media/admin/persons", s.adminCreatePerson)
+	mux.HandleFunc("PUT /api/media/admin/persons/{id}", s.adminUpdatePerson)
+	mux.HandleFunc("DELETE /api/media/admin/persons/{id}", s.adminDeletePerson)
 
 	// 保存的筛选
 	mux.HandleFunc("GET /api/media/filters", s.listFilters)

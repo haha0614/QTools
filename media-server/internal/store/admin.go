@@ -182,10 +182,31 @@ func (s *Store) AdminStudios(ctx context.Context) ([]map[string]any, error) {
 
 // AdminPersons 服务端分页人物清单：{rows,total,page,size}。
 func (s *Store) AdminPersons(ctx context.Context, q string, page, size int) (map[string]any, error) {
+	return s.adminPersonsQuery(ctx, q, page, size, nil)
+}
+
+// AdminPersonByID 返回单个人物（写接口的回包用，形状与列表行一致）。
+func (s *Store) AdminPersonByID(ctx context.Context, id int64) (map[string]any, error) {
+	res, err := s.adminPersonsQuery(ctx, "", 1, 1, &id)
+	if err != nil {
+		return nil, err
+	}
+	rows, _ := res["rows"].([]map[string]any)
+	if len(rows) == 0 {
+		return nil, ErrNotFound
+	}
+	return rows[0], nil
+}
+
+func (s *Store) adminPersonsQuery(ctx context.Context, q string, page, size int, id *int64) (map[string]any, error) {
 	page, size = safePage(page, size)
 	q = strings.TrimSpace(q)
 	where := `p.hidden = 0`
 	args := []any{}
+	if id != nil {
+		where += ` AND p.id = ?`
+		args = append(args, *id)
+	}
 	if q != "" {
 		where += ` AND (p.name LIKE ? OR p.alias LIKE ?)`
 		like := "%" + q + "%"
