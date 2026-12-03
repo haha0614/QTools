@@ -9,18 +9,20 @@ import (
 	"strconv"
 	"strings"
 
+	"qtools/media-server/internal/auth"
 	"qtools/media-server/internal/store"
 )
 
 // Server 持有依赖。
 type Server struct {
 	store *store.Store
+	auth  *auth.Verifier
 	log   *slog.Logger
 }
 
 // New 构造 handler（Go 1.22 起的方法+路径模式）。
-func New(st *store.Store, log *slog.Logger) http.Handler {
-	s := &Server{store: st, log: log}
+func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger) http.Handler {
+	s := &Server{store: st, auth: verifier, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 
@@ -32,6 +34,39 @@ func New(st *store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /api/media/person/{id}/albums", s.personAlbums)
 	mux.HandleFunc("GET /api/media/album/{id}", s.album)
 	mux.HandleFunc("GET /api/media/video/{id}", s.video)
+
+	// 账号态 / 用户数据
+	mux.HandleFunc("GET /api/app/auth/me", s.appMe)
+	mux.HandleFunc("GET /api/media/user", s.mediaUser)
+	mux.HandleFunc("GET /api/media/me", s.mediaMe)
+	mux.HandleFunc("POST /api/media/fav", s.addFavorite)
+	mux.HandleFunc("DELETE /api/media/fav", s.removeFavorite)
+	mux.HandleFunc("GET /api/media/fav/list", s.favoriteList)
+	mux.HandleFunc("POST /api/media/recent", s.addRecent)
+	mux.HandleFunc("GET /api/media/recent/list", s.recentList)
+	mux.HandleFunc("POST /api/media/user/sync", s.syncUser)
+	mux.HandleFunc("GET /api/media/edit-policy", s.editPolicy)
+
+	// 保存的筛选
+	mux.HandleFunc("GET /api/media/filters", s.listFilters)
+	mux.HandleFunc("POST /api/media/filters", s.saveFilter)
+	mux.HandleFunc("DELETE /api/media/filters/{id}", s.deleteFilter)
+
+	// 播放列表（复数规范 / 单数兼容）
+	mux.HandleFunc("GET /api/media/playlists", s.listPlaylists)
+	mux.HandleFunc("POST /api/media/playlists", s.createPlaylist)
+	mux.HandleFunc("GET /api/media/playlists/{id}", s.playlistDetail)
+	mux.HandleFunc("GET /api/media/playlist/{id}", s.playlistDetail)
+	mux.HandleFunc("PUT /api/media/playlists/{id}", s.updatePlaylist)
+	mux.HandleFunc("PUT /api/media/playlist/{id}", s.updatePlaylist)
+	mux.HandleFunc("DELETE /api/media/playlists/{id}", s.deletePlaylist)
+	mux.HandleFunc("DELETE /api/media/playlist/{id}", s.deletePlaylist)
+	for _, prefix := range []string{"/api/media/playlists/", "/api/media/playlist/"} {
+		mux.HandleFunc("POST "+prefix+"{id}/items", s.addPlaylistItems)
+		mux.HandleFunc("POST "+prefix+"{id}/videos", s.addPlaylistItems)
+		mux.HandleFunc("DELETE "+prefix+"{id}/items/{videoId}", s.removePlaylistItem)
+		mux.HandleFunc("DELETE "+prefix+"{id}/videos/{videoId}", s.removePlaylistItem)
+	}
 
 	// 文件流
 	mux.HandleFunc("GET /api/media/file", s.file)
@@ -209,6 +244,11 @@ func queryInt(w http.ResponseWriter, r *http.Request, name string, def int) (int
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
+	var apiErr *store.Error
+	if errors.As(err, &apiErr) {
+		writeError(w, apiErr.Status, apiErr.Msg)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
@@ -223,7 +263,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {
-	body := []byte(`{"error":"` + msg + `"}`)
+	body, _ := json.Marshal(map[string]string{"error": msg})
 	w.Header().Set("Content-Type", "application/json;charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(code)

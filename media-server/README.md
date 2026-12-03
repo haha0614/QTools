@@ -1,8 +1,9 @@
-# media-server（Go 后端，phase 2）
+# media-server（Go 后端，phase 2 + 3a）
 
 媒体站的 Go 单文件后端。目标：一个 exe + 一份数据，不依赖 Java / 若依 / 外置服务。
 
-**phase 2 已完成站端只读接口与文件流**，可与 8080 的 Java 版同 id 对照；尚未切流。
+**phase 2（站端只读 + 文件流）与 phase 3a（账号态 / 收藏 / 最近浏览 / 播放列表 / 筛选 / 编辑策略）已完成**，
+可与 8080 的 Java 版同 id 对照；尚未切流。
 
 | 能力 | 状态 |
 |---|---|
@@ -13,9 +14,18 @@
 | `GET /api/media/video/{id}` | ✅ phase 1 起对齐（19 个键） |
 | `GET /api/media/file`（Range） | ✅ |
 | `GET /api/media/thumb/v|p|p8`、`preview/{id}|p`、`sprite/{id}` | ✅ 支持 `?crop=`（头像裁剪） |
-| 游客可见性（hidden / 库根 guestVisible / 分级策略） | ✅ 实时读库 |
-| 收藏 / 播放列表 / 观看记录 / 登录态 / 管理端 | ⏳ phase 3 |
-| SQLite 存储 | ⏳ phase 3（目前读现有 MySQL） |
+| app token 校验（HS256 / iss / scope / jti / 封禁） | ✅ 与 Java `AppJwtService` 同 claim |
+| `GET /api/app/auth/me` | ✅ |
+| `GET /api/media/user` / `me` | ✅ 账号态 `u:<id>`、匿名设备键、`ms_owner` cookie |
+| `POST/DELETE /api/media/fav`、`GET /api/media/fav/list` | ✅ hash 优先、老字段回退、2000 条裁剪 |
+| `POST /api/media/recent`、`GET /api/media/recent/list` | ✅ 每类 50 条、pos/dur |
+| `POST /api/media/user/sync`（设备态→账号态） | ✅ 幂等 |
+| `GET/POST /api/media/filters`、`DELETE /filters/{id}` | ✅ 同名覆盖、4KB 上限 |
+| 播放列表（列表 / 详情 / 建 / 改 / 删 / 加条目 / 移出） | ✅ 复数与单数路径都认 |
+| `GET /api/media/edit-policy` | ✅ 站长恒可写；写闸门同 Java |
+| 登录 / 注册 / 登出 / claim | ⏳ phase 3b（需 BCrypt 与账号写流程） |
+| 管理端只读列表 | ⏳ phase 3b |
+| SQLite 存储 | ⏳ phase 4（目前读现有 MySQL） |
 | Vue `dist` 嵌入 exe | ⏳ phase 5 |
 
 ## 构建
@@ -49,9 +59,13 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 | `-dsn` | `MEDIA_DSN` | 本机开发库 | `spring.datasource` |
 | `-root` | `MEDIA_ROOT` | `E:/111/视频` | `qtools.media.rootPath` |
 | `-thumbs` | `MEDIA_THUMBS` | `<repo>/data/media/thumbs` | `qtools.media.thumbsPath` |
+| `-jwt-secret` | `MEDIA_JWT_SECRET` | 空 | `qtools.app.jwt.secret`（secret.yml） |
+| `-jwt-issuer` | `MEDIA_JWT_ISSUER` | `qtools-app` | `qtools.app.jwt.issuer` |
 
 - 默认端口 **8091**，不碰 8080 的 Java 站；切流前只做对照验证。
 - DSN 里的密码是本地开发库默认值，正式部署用环境变量覆盖。
+- `MEDIA_JWT_SECRET` 缺失或不足 32 字节时**登录态关闭**（一切按游客），启动日志会 WARN；本地联调可从
+  `QTools/qtools-admin/src/main/resources/secret.yml` 的 `qtools.app.jwt.secret` 取值。
 
 ## 与 Java 版的已知差异
 
@@ -60,19 +74,31 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 - **可见性**：Go 每次请求实时读 `media_rating_policy` / `media_root`，Java 详情走索引快照——改策略后 Go 立即生效、Java 要等重建。
 - **头像裁剪**：Go 用标准库解码 + 裁剪（优先原图，失败退回 `pv`/`p`），输出 JPEG q90；Java 用 `MediaAvatarCrop`（ImageIO/ffmpeg）。两者裁出的字节不同，裁切区域一致。
 - **错误响应**：`{"error":"not found"}` / `{"error":"forbidden"}` 与 Java 同形；`Content-Type` 为 `application/json;charset=utf-8`。
-- **未做鉴权**：当前等于「游客」视角；登录态、owner、管理端 phase 3 补。
+- **鉴权只做校验**：有效 token → 账号态（数据键 `u:<id>`）；无 token / 无效 token → 游客（站端匿名必须可用，不报 401）。
+- **账号写流程未实现**：登录 / 注册 / 登出 / claim 仍由 Java 提供（phase 3b）。Go 只校验既有 token，
+  因此「先用 Java 登录拿 token、再用 Go 读数据」可以工作；完全脱离 Java 前必须补 3b。
 - **`views`（人物四视图封面）**：本机没有 `media_person_cover` 表，Java 也不输出该键；Go 暂不实现，待表落地后补。
+- **`POST /api/media/user`（合并式批量写）**：v2 页面不用，暂未实现；单条收藏 / 最近浏览已覆盖。
 
 ## 目录
 
 ```
 cmd/media-server/main.go        启动 + 优雅退出 + 配置
+internal/auth/jwt.go            app token 校验（HS256 / iss / scope / jti / sub）
 internal/store/store.go         MySQL 连接、视频详情（phase 1）
+internal/store/auth.go          token → 账号、角色、/api/app/auth/me
+internal/store/owner.go         设备键 / 账号键解析（u:<id>）+ media_owner 资料
 internal/store/index.go         /api/media/index 聚合 + 60s 快照 + 可见性
 internal/store/person.go        persons / person / videos / albums / 游客统计
 internal/store/album.go         相册详情
 internal/store/files.go         文件定位（多根、内容寻址、路径白名单）
+internal/store/userdata.go      收藏 / 最近浏览 / 设备态→账号态
+internal/store/playlist.go      播放列表
+internal/store/filter.go        保存的筛选
+internal/store/editpolicy.go    站端编辑策略（off/local/full）
 internal/httpapi/server.go      路由、JSON、ETag/304、CORS
+internal/httpapi/session.go     请求级身份（token + X-Ms-Owner / cookie）
+internal/httpapi/userdata.go    用户数据接口
 internal/httpapi/files.go       file/thumb/preview/sprite + Range + 头像裁剪
 ```
 

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"qtools/media-server/internal/auth"
 	"qtools/media-server/internal/httpapi"
 	"qtools/media-server/internal/store"
 )
@@ -24,6 +25,8 @@ func main() {
 		dsn    = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
 		root   = flag.String("root", envOr("MEDIA_ROOT", "E:/111/视频"), "media root path (qtools.media.rootPath)")
 		thumbs = flag.String("thumbs", envOr("MEDIA_THUMBS", "E:/111/project/QTools/data/media/thumbs"), "thumbs path (qtools.media.thumbsPath)")
+		jwtSecret = flag.String("jwt-secret", envOr("MEDIA_JWT_SECRET", ""), "app token secret (qtools.app.jwt.secret)")
+		jwtIssuer = flag.String("jwt-issuer", envOr("MEDIA_JWT_ISSUER", "qtools-app"), "app token issuer")
 	)
 	flag.Parse()
 
@@ -39,9 +42,14 @@ func main() {
 	}
 	defer st.Close()
 
+	verifier := auth.New(*jwtSecret, *jwtIssuer)
+	if !verifier.Enabled() {
+		log.Warn("MEDIA_JWT_SECRET 未配置或不足 32 字节：登录态关闭，一切按游客处理")
+	}
+
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.New(st, log),
+		Handler:           httpapi.New(st, verifier, log),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
