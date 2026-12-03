@@ -27,18 +27,18 @@ type StudioPatch struct {
 
 // PersonPatch 同上（基础字段 + avatarPath + 14 个资料字段）。
 type PersonPatch struct {
-	Name       *string
-	NameSet    bool
-	Alias      *string
-	AliasSet   bool
-	Note       *string
-	NoteSet    bool
-	Gender     *string
-	GenderSet  bool
-	Birthday   *string
+	Name        *string
+	NameSet     bool
+	Alias       *string
+	AliasSet    bool
+	Note        *string
+	NoteSet     bool
+	Gender      *string
+	GenderSet   bool
+	Birthday    *string
 	BirthdaySet bool
-	AvatarPath *string
-	AvatarSet  bool
+	AvatarPath  *string
+	AvatarSet   bool
 
 	Measurements    *string
 	MeasurementsSet bool
@@ -230,11 +230,11 @@ func (p *personProfile) sets() ([]string, []any) {
 // loadPersonProfile 读库里现存的 14 个资料字段（更新时作为未出现字段的兜底值）。
 func (s *Store) loadPersonProfile(ctx context.Context, id int64) (personProfile, error) {
 	var (
-		p                                                      personProfile
-		measurements, tattoos, piercings, ethnicity            sql.NullString
-		hairColor, eyeColor, nationality, twitter, instagram   sql.NullString
-		careerStart, careerEnd, heightCm, weightKg             sql.NullInt64
-		fakeBoobs                                              sql.NullBool
+		p                                                    personProfile
+		measurements, tattoos, piercings, ethnicity          sql.NullString
+		hairColor, eyeColor, nationality, twitter, instagram sql.NullString
+		careerStart, careerEnd, heightCm, weightKg           sql.NullInt64
+		fakeBoobs                                            sql.NullBool
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT measurements, career_start, career_end, tattoos, piercings, ethnicity, hair_color,

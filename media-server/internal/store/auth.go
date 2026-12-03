@@ -137,4 +137,3 @@ func (s *Store) AppUser(ctx context.Context, userID int64) (*AppUserMe, error) {
 	}
 	return out, nil
 }
-

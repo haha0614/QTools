@@ -22,24 +22,24 @@ import (
 
 func main() {
 	var (
-		addr   = flag.String("addr", envOr("MEDIA_ADDR", "127.0.0.1:8091"), "listen address")
-		dsn    = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
-		root   = flag.String("root", envOr("MEDIA_ROOT", "E:/111/视频"), "media root path (qtools.media.rootPath)")
-		thumbs = flag.String("thumbs", envOr("MEDIA_THUMBS", "E:/111/project/QTools/data/media/thumbs"), "thumbs path (qtools.media.thumbsPath)")
-		trash  = flag.String("trash", envOr("MEDIA_TRASH", ""), "trash path (qtools.media.trashPath; empty = <root>/_媒体站/trash)")
+		addr      = flag.String("addr", envOr("MEDIA_ADDR", "127.0.0.1:8091"), "listen address")
+		dsn       = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
+		root      = flag.String("root", envOr("MEDIA_ROOT", "E:/111/视频"), "media root path (qtools.media.rootPath)")
+		thumbs    = flag.String("thumbs", envOr("MEDIA_THUMBS", "E:/111/project/QTools/data/media/thumbs"), "thumbs path (qtools.media.thumbsPath)")
+		trash     = flag.String("trash", envOr("MEDIA_TRASH", ""), "trash path (qtools.media.trashPath; empty = <root>/_媒体站/trash)")
 		jwtSecret = flag.String("jwt-secret", envOr("MEDIA_JWT_SECRET", ""), "app token secret (qtools.app.jwt.secret)")
 		jwtIssuer = flag.String("jwt-issuer", envOr("MEDIA_JWT_ISSUER", "qtools-app"), "app token issuer")
 		jwtDays   = flag.Int("jwt-expire-days", envIntOr("MEDIA_JWT_EXPIRE_DAYS", 7), "app token lifetime (days)")
 
 		// 扫描任务（对应 qtools.media.nodePath / scanScript / scanOutPath / scanArgs 与工具路径）
-		node         = flag.String("node", envOr("MEDIA_NODE", "E:/111/project/QTools/tools/node/node.exe"), "node path (qtools.media.nodePath)")
-		scanScript   = flag.String("scan-script", envOr("MEDIA_SCAN_SCRIPT", "E:/111/project/QTools/QTools/doc/media-import/scan-media.js"), "scan script (qtools.media.scanScript)")
-		scanOut      = flag.String("scan-out", envOr("MEDIA_SCAN_OUT", "E:/111/project/QTools/uploadPath/media-scan"), "scan workdir (qtools.media.scanOutPath)")
-		scanArgs     = flag.String("scan-args", envOr("MEDIA_SCAN_ARGS", "--root=E:/111/视频 --port=3307 --album-mode=prefix --secret=E:/111/project/QTools/QTools/qtools-admin/src/main/resources/secret.yml"), "extra scan args (qtools.media.scanArgs)")
-		ffmpeg       = flag.String("ffmpeg", envOr("MEDIA_FFMPEG", "E:/111/project/QTools/data/media/runtime/ffmpeg.exe"), "ffmpeg path (MS_FFMPEG)")
-		ffprobe      = flag.String("ffprobe", envOr("MEDIA_FFPROBE", "E:/111/project/QTools/data/media/runtime/ffprobe.exe"), "ffprobe path (MS_FFPROBE)")
-		mysqlClient  = flag.String("mysql", envOr("MEDIA_MYSQL", "E:/111/project/QTools/tools/mysql/bin/mysql.exe"), "mysql client path (MS_MYSQL)")
-		coverSuffix  = flag.String("cover-suffixes", envOr("MEDIA_COVER_SUFFIXES", "-封面,-cover,_cover,_封面"), "cover suffixes (MS_COVER_SUFFIXES)")
+		node        = flag.String("node", envOr("MEDIA_NODE", "E:/111/project/QTools/tools/node/node.exe"), "node path (qtools.media.nodePath)")
+		scanScript  = flag.String("scan-script", envOr("MEDIA_SCAN_SCRIPT", "E:/111/project/QTools/QTools/doc/media-import/scan-media.js"), "scan script (qtools.media.scanScript)")
+		scanOut     = flag.String("scan-out", envOr("MEDIA_SCAN_OUT", "E:/111/project/QTools/uploadPath/media-scan"), "scan workdir (qtools.media.scanOutPath)")
+		scanArgs    = flag.String("scan-args", envOr("MEDIA_SCAN_ARGS", "--root=E:/111/视频 --port=3307 --album-mode=prefix --secret=E:/111/project/QTools/QTools/qtools-admin/src/main/resources/secret.yml"), "extra scan args (qtools.media.scanArgs)")
+		ffmpeg      = flag.String("ffmpeg", envOr("MEDIA_FFMPEG", "E:/111/project/QTools/data/media/runtime/ffmpeg.exe"), "ffmpeg path (MS_FFMPEG)")
+		ffprobe     = flag.String("ffprobe", envOr("MEDIA_FFPROBE", "E:/111/project/QTools/data/media/runtime/ffprobe.exe"), "ffprobe path (MS_FFPROBE)")
+		mysqlClient = flag.String("mysql", envOr("MEDIA_MYSQL", "E:/111/project/QTools/tools/mysql/bin/mysql.exe"), "mysql client path (MS_MYSQL)")
+		coverSuffix = flag.String("cover-suffixes", envOr("MEDIA_COVER_SUFFIXES", "-封面,-cover,_cover,_封面"), "cover suffixes (MS_COVER_SUFFIXES)")
 	)
 	flag.Parse()
 
@@ -68,7 +68,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:              *addr,
+		Addr: *addr,
 		Handler: httpapi.New(st, verifier, log, *jwtDays, httpapi.ScanConfig{
 			NodePath:      *node,
 			ScanScript:    *scanScript,

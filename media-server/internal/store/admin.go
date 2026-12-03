@@ -257,19 +257,19 @@ func (s *Store) adminPersonsQuery(ctx context.Context, q string, page, size int,
 	out := []map[string]any{}
 	for rows.Next() {
 		var (
-			id, useCount, sort                            sql.NullInt64
-			name                                          string
+			id, useCount, sort                             sql.NullInt64
+			name                                           string
 			alias, note, avatarPath, avatarKind, avatarRef sql.NullString
-			bgScale, bgDx, bgDy                           sql.NullFloat64
-			gender                                        sql.NullString
-			birthday                                      sql.NullTime
-			measurements, tattoos, piercings, ethnicity   sql.NullString
-			hairColor, eyeColor                           sql.NullString
-			careerStart, careerEnd, heightCm, weightKg    sql.NullInt64
-			fakeBoobs                                     sql.NullBool
-			nationality, twitter, instagram               sql.NullString
-			videoCount, albumCount, photoCount            sql.NullInt64
-			coverPath, coverVideoID                       sql.NullString
+			bgScale, bgDx, bgDy                            sql.NullFloat64
+			gender                                         sql.NullString
+			birthday                                       sql.NullTime
+			measurements, tattoos, piercings, ethnicity    sql.NullString
+			hairColor, eyeColor                            sql.NullString
+			careerStart, careerEnd, heightCm, weightKg     sql.NullInt64
+			fakeBoobs                                      sql.NullBool
+			nationality, twitter, instagram                sql.NullString
+			videoCount, albumCount, photoCount             sql.NullInt64
+			coverPath, coverVideoID                        sql.NullString
 		)
 		if err := rows.Scan(&id, &name, &alias, &note, &avatarPath, &avatarKind, &avatarRef,
 			&bgScale, &bgDx, &bgDy, &gender, &birthday, &useCount, &sort,
@@ -401,11 +401,11 @@ func (s *Store) AdminVideos(ctx context.Context, keyword, hidden, sort, rating s
 	var ids []string
 	for rows.Next() {
 		var (
-			id, title, folder, rel, vcodec, poster           sql.NullString
-			contentRating, reviewState                       sql.NullString
-			size, w, h, browserOK, hiddenFlag, missing       sql.NullInt64
-			mtime, lastSeen                                  sql.NullTime
-			personText, studioText                           sql.NullString
+			id, title, folder, rel, vcodec, poster     sql.NullString
+			contentRating, reviewState                 sql.NullString
+			size, w, h, browserOK, hiddenFlag, missing sql.NullInt64
+			mtime, lastSeen                            sql.NullTime
+			personText, studioText                     sql.NullString
 		)
 		var durF sql.NullFloat64
 		if err := rows.Scan(&id, &title, &folder, &rel, &size, &durF, &w, &h, &vcodec,

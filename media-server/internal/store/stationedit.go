@@ -20,14 +20,14 @@ type MarkerInput struct {
 
 // MetaPatch 是 PUT /api/media/video/{id}/meta 的入参（Set 标记字段出现过）。
 type MetaPatch struct {
-	Rating      *int
-	RatingSet   bool
-	TagIDs      []int64
-	TagIDsSet   bool
-	AddTagIDs   []int64
+	Rating       *int
+	RatingSet    bool
+	TagIDs       []int64
+	TagIDsSet    bool
+	AddTagIDs    []int64
 	RemoveTagIDs []int64
-	Markers     []MarkerInput
-	MarkersSet  bool
+	Markers      []MarkerInput
+	MarkersSet   bool
 }
 
 // StationTags 标签字典（站端匿名只读，与 /admin/tags 同一份数据）。

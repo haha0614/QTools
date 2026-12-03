@@ -656,13 +656,13 @@ func (s *Store) guestPersonStats(ctx context.Context, vis *visibility) (map[int6
 	out := map[int64]*personStat{}
 	for rows.Next() {
 		var (
-			pid  int64
-			st   personStat
-			vcN  sql.NullInt64
-			acN  sql.NullInt64
-			pcN  sql.NullInt64
-			cp   sql.NullString
-			cv   sql.NullString
+			pid int64
+			st  personStat
+			vcN sql.NullInt64
+			acN sql.NullInt64
+			pcN sql.NullInt64
+			cp  sql.NullString
+			cv  sql.NullString
 		)
 		if err := rows.Scan(&pid, &vcN, &acN, &pcN, &cp, &cv); err != nil {
 			return nil, err

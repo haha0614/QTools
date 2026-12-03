@@ -262,4 +262,3 @@ func cutRunes(v string, max int) string {
 	}
 	return string(runes[:max])
 }
-

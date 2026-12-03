@@ -619,4 +619,3 @@ func (s *Store) copyFiltersToOwner(ctx context.Context, from, to string) (int, e
 	n, _ := res.RowsAffected()
 	return int(n), nil
 }
-
