@@ -31,6 +31,8 @@ type Media struct {
 	ScanOutPath   string
 	ScanArgs      string
 	CoverSuffixes []string
+	SQLitePath    string // qtools.media.sqlitePath：SQLite 镜像文件
+	SQLiteMode    string // qtools.media.sqliteMode：off / shadow / read
 
 	ScanTimeoutMinutes     int // type=full
 	MaintainTimeoutMinutes int // backfill-hash / fix-poster
@@ -90,6 +92,8 @@ func Load(paths []string, homeFlag string) (*File, error) {
 		{[]string{"qtools", "media", "scanScript"}, &m.ScanScript},
 		{[]string{"qtools", "media", "scanOutPath"}, &m.ScanOutPath},
 		{[]string{"qtools", "media", "scanArgs"}, &m.ScanArgs},
+		{[]string{"qtools", "media", "sqlitePath"}, &m.SQLitePath},
+		{[]string{"qtools", "media", "sqliteMode"}, &m.SQLiteMode},
 	}
 	for _, k := range strKeys {
 		s, _ := dig(root, k.keys...).(string)

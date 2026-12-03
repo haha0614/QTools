@@ -6,12 +6,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +21,8 @@ import (
 	"qtools/media-server/internal/auth"
 	"qtools/media-server/internal/config"
 	"qtools/media-server/internal/httpapi"
+	"qtools/media-server/internal/mirror"
+	"qtools/media-server/internal/shadow"
 	"qtools/media-server/internal/store"
 )
 
@@ -64,6 +68,12 @@ func main() {
 		ffprobe     = flag.String("ffprobe", envOr("MEDIA_FFPROBE", ""), "ffprobe path (qtools.media.ffprobe → MS_FFPROBE)")
 		mysqlClient = flag.String("mysql", envOr("MEDIA_MYSQL", ""), "mysql client path (qtools.media.mysqlClient → MS_MYSQL)")
 		coverSuffix = flag.String("cover-suffixes", envOr("MEDIA_COVER_SUFFIXES", ""), "cover suffix list, comma separated (qtools.media.scan.coverSuffixes → MS_COVER_SUFFIXES)")
+
+		// SQLite 镜像（phase 4）：文件位置、使用方式，以及两个一次性命令
+		sqliteFile   = flag.String("sqlite", envOr("MEDIA_SQLITE", ""), "SQLite mirror file (qtools.media.sqlitePath; default <dir of -thumbs>/catalog.sqlite)")
+		sqliteMode   = flag.String("sqlite-mode", envOr("MEDIA_SQLITE_MODE", ""), "off|shadow|read (qtools.media.sqliteMode; default off)")
+		sqliteImport = flag.Bool("sqlite-import", false, "import the MySQL catalog into the SQLite mirror, then exit")
+		sqliteVerify = flag.Bool("sqlite-verify", false, "import, then verify row by row and print a report, then exit")
 
 		// 与 Java 同源的配置：-config 可重复给出（先 application.yml 再 secret.yml，后者覆盖前者）
 		home    = flag.String("home", os.Getenv("QTOOLS_HOME"), "qtools.home (overrides the yml value; expands ${qtools.home:...})")
@@ -139,6 +149,23 @@ func main() {
 		finalSecret = yml.JWTSecret
 	}
 
+	// SQLite 镜像：没给路径就跟缩略图目录放一起（<qtools.home>/data/media/catalog.sqlite）
+	sqlitePath := take(sqliteFile, "sqlite", "MEDIA_SQLITE", "", func(m config.Media) string { return m.SQLitePath })
+	if sqlitePath == "" {
+		sqlitePath = filepath.Join(filepath.Dir(finalThumbs), "catalog.sqlite")
+	}
+	sqliteModeVal, err := mirror.ParseMode(take(sqliteMode, "sqlite-mode", "MEDIA_SQLITE_MODE", "", func(m config.Media) string { return m.SQLiteMode }))
+	if err != nil {
+		log.Error(err.Error())
+		os.Exit(1)
+	}
+	if sqliteModeVal != mirror.ModeOff {
+		log.Info("sqlite mirror", "mode", sqliteModeVal, "file", sqlitePath)
+	}
+	if *sqliteImport || *sqliteVerify {
+		os.Exit(sqliteOneShot(log, *dsn, sqlitePath, *sqliteVerify))
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -161,9 +188,23 @@ func main() {
 		log.Warn("MEDIA_JWT_SECRET 未配置或不足 32 字节：登录态关闭，一切按游客处理")
 	}
 
+	var handler http.Handler = httpapi.New(st, verifier, log, *jwtDays, scan)
+	lite := startMirror(ctx, log, *dsn, st, sqlitePath, sqliteModeVal)
+	if lite != nil {
+		defer lite.Close()
+		// 影子实例：同一个 Server 换数据源——只涉及目录表的 SQL 走 SQLite，其余（账号 / 用户数据）仍走 MySQL
+		mirrorStore := st.Shadow(&mirror.Router{MySQL: st.MySQL(), SQLite: lite, ReadOnly: true})
+		mirrorHandler := httpapi.New(mirrorStore, verifier, log, *jwtDays, scan)
+		sh := shadow.New(handler, mirrorHandler, log)
+		// 两边各自构建索引，built（构建时刻）必然不同，不比
+		sh.IgnoreKey("/api/media/index", "built")
+		handler = sh
+		log.Info("sqlite mirror shadow mode", "file", sqlitePath)
+	}
+
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.New(st, verifier, log, *jwtDays, scan),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -192,6 +233,100 @@ func (c *configList) Set(v string) error {
 		}
 	}
 	return nil
+}
+
+// sqliteOneShot 是 -sqlite-import / -sqlite-verify：把 MySQL 的目录表导进镜像文件后退出。
+// verify 多做一步逐行校验并打印报告；有任何一张表不一致就返回 1。
+func sqliteOneShot(log *slog.Logger, dsn, file string, verify bool) int {
+	// 导入要的是文本协议：store 的 DSN 带 parseTime=true，日期会先被解析成 time.Time，拷进去就不是 MySQL 原文
+	my, err := sql.Open("mysql", withoutParseTime(dsn))
+	if err != nil {
+		log.Error("open mysql failed", "err", err)
+		return 1
+	}
+	defer my.Close()
+	my.SetMaxOpenConns(2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	stats, err := mirror.Import(ctx, my, file, mirror.Catalog)
+	if err != nil {
+		log.Error("sqlite import failed", "err", err)
+		return 1
+	}
+	log.Info("sqlite import done", "file", file, "tables", stats.Tables, "rows", stats.Rows,
+		"bytes", stats.Bytes, "costMs", stats.Duration.Milliseconds())
+	if !verify {
+		return 0
+	}
+	lite, err := mirror.Open(file)
+	if err != nil {
+		log.Error("open sqlite failed", "err", err)
+		return 1
+	}
+	defer lite.Close()
+	diffs, err := mirror.Verify(ctx, my, lite, mirror.Catalog)
+	if err != nil {
+		log.Error("sqlite verify failed", "err", err)
+		return 1
+	}
+	bad := 0
+	for _, d := range diffs {
+		if d.OK() {
+			fmt.Printf("  OK    %-22s %6d 行\n", d.Table, d.Rows)
+			continue
+		}
+		bad++
+		fmt.Printf("  DIFF  %-22s %6d 行中 %d 行不一致：%s\n", d.Table, d.Rows, d.Diffs, d.First)
+	}
+	fmt.Printf("逐行比对：%d 张表，%d 张不一致\n", len(diffs), bad)
+	if bad > 0 {
+		return 1
+	}
+	return 0
+}
+
+// startMirror 按配置准备 SQLite 镜像：mode=shadow 时启动即整表重导一次（0.4 秒量级）再打开，
+// 保证影子比对开始时镜像是新鲜的；之后 MySQL 侧若被 Java / 脚本改了，镜像不会跟（同步在 phase 4.3）。
+// 返回 nil 表示没有启用镜像。镜像里的写一律不允许：事实源仍是 MySQL。
+func startMirror(ctx context.Context, log *slog.Logger, dsn string, st *store.Store, sqlitePath string, mode mirror.Mode) *sql.DB {
+	if mode == mirror.ModeOff {
+		return nil
+	}
+	if mode == mirror.ModeRead {
+		log.Error("sqlite-mode=read（目录读改由镜像提供）还没开放：这是用户可见的变化，要先同步与确认，见合同 §7.16")
+		os.Exit(1)
+	}
+	// 导入要的是文本协议连接（不能带 parseTime），与 -sqlite-import 同一个口径
+	my, err := sql.Open("mysql", withoutParseTime(dsn))
+	if err != nil {
+		log.Error("open mysql (text protocol) failed", "err", err)
+		os.Exit(1)
+	}
+	defer my.Close()
+	my.SetMaxOpenConns(2)
+	stats, err := mirror.Import(ctx, my, sqlitePath, mirror.Catalog)
+	if err != nil {
+		log.Error("sqlite import failed", "err", err)
+		os.Exit(1)
+	}
+	lite, err := mirror.Open(sqlitePath)
+	if err != nil {
+		log.Error("open sqlite failed", "err", err)
+		os.Exit(1)
+	}
+	lite.SetMaxOpenConns(4)
+	log.Info("sqlite mirror imported", "file", sqlitePath, "tables", stats.Tables, "rows", stats.Rows, "costMs", stats.Duration.Milliseconds())
+	return lite
+}
+
+// withoutParseTime 从 MySQL DSN 里去掉 parseTime 参数（它可能在 ? 后的第一位，也可能在中间或最后）。
+func withoutParseTime(dsn string) string {
+	for _, v := range []string{"true", "false"} {
+		dsn = strings.ReplaceAll(dsn, "&parseTime="+v, "")
+		dsn = strings.ReplaceAll(dsn, "parseTime="+v+"&", "")
+	}
+	return dsn
 }
 
 func envOr(key, def string) string {

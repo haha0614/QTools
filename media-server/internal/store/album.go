@@ -41,7 +41,8 @@ func (s *Store) AlbumDetail(ctx context.Context, id string, includeMissing bool)
 	if !includeMissing {
 		photoSQL += ` AND p.missing = 0`
 	}
-	photoSQL += ` ORDER BY p.seq ASC`
+	// seq 在同一相册里会重复，按主键 id 定序（见 index.go loadPhotosForIndex）
+	photoSQL += ` ORDER BY p.seq ASC, p.id ASC`
 	rows, err := s.db.QueryContext(ctx, photoSQL, id)
 	if err != nil {
 		return nil, err

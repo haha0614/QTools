@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"qtools/media-server/internal/auth"
+	"qtools/media-server/internal/shadow"
 	"qtools/media-server/internal/store"
 )
 
@@ -147,7 +148,12 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "media-server"})
+	body := map[string]any{"ok": true, "service": "media-server"}
+	// 影子双读开着时带上计数（requests / same / diffs / errors / nonJSON / skipped）
+	if st := shadow.Snapshot(); st != nil {
+		body["shadow"] = st
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // includeMissing：缺省 true；显式 false/0/off/no 才筛掉 missing 行（与 Spring 的布尔转换同语义）。

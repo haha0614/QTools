@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"strings"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -45,12 +46,22 @@ type Video struct {
 	Sub           *string  `json:"sub"`
 }
 
-// Store 用 MySQL 读媒体索引。
+// DB 是 Store 用到的数据库能力。生产环境是 MySQL；影子比对时会换成 mirror.Router
+// （只涉及目录表的语句走 SQLite、其余走 MySQL），所以这里不写死 *sql.DB。
+type DB interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Store 读媒体数据：目录走 MySQL（phase 4 之后可切 SQLite 镜像），用户数据仍在 MySQL。
 type Store struct {
-	db         *sql.DB
+	db         DB
+	closer     io.Closer
 	rootPath   string
 	thumbsPath string
 	trashPath  string
+	index      *indexCache // /api/media/index 的快照缓存，每个 Store 各一份
 }
 
 // Open 打开连接池并做一次 ping。
@@ -65,11 +76,29 @@ func Open(ctx context.Context, dsn, rootPath, thumbsPath, trashPath string) (*St
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, rootPath: rootPath, thumbsPath: thumbsPath, trashPath: trashPath}, nil
+	return &Store{db: db, closer: db, rootPath: rootPath, thumbsPath: thumbsPath, trashPath: trashPath, index: newIndexCache()}, nil
 }
 
 // Close 关闭连接池。
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.closer == nil {
+		return nil
+	}
+	return s.closer.Close()
+}
+
+// MySQL 是底层连接池（mirror.Router 要把非目录表的语句原样转给它）。
+func (s *Store) MySQL() *sql.DB { return s.db.(*sql.DB) }
+
+// Shadow 返回一个共用路径配置、但换了一个数据源的只读副本（phase 4.2 影子比对用）：
+// 同一个请求在它上面再跑一遍，结果与正主比对。索引快照缓存各自独立，互不污染。
+func (s *Store) Shadow(db DB) *Store {
+	clone := *s
+	clone.db = db
+	clone.closer = nil
+	clone.index = newIndexCache()
+	return &clone
+}
 
 // Video 读一条游客可见的视频。
 //

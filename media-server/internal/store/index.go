@@ -217,18 +217,45 @@ type IndexSnapshot struct {
 	ETag string
 }
 
-var indexCache = struct {
+// indexCache 是 /api/media/index 的快照缓存。每个 Store 各一份（正主与影子副本的 built 时间不同），
+// 创建时登记到 indexCaches，InvalidateIndex 一次清掉所有副本的。
+type indexCache struct {
 	sync.Mutex
 	entries map[bool]cachedIndex
-}{entries: map[bool]cachedIndex{}}
+}
+
+var (
+	indexCachesMu sync.Mutex
+	indexCaches   []*indexCache
+)
+
+func newIndexCache() *indexCache {
+	c := &indexCache{entries: map[bool]cachedIndex{}}
+	indexCachesMu.Lock()
+	indexCaches = append(indexCaches, c)
+	indexCachesMu.Unlock()
+	return c
+}
 
 const indexTTL = 60 * time.Second
 
 // IndexSnapshot 返回（可能命中缓存的）索引快照。
 func (s *Store) IndexSnapshot(ctx context.Context, includeMissing bool) (*IndexSnapshot, error) {
-	indexCache.Lock()
-	defer indexCache.Unlock()
-	if c, ok := indexCache.entries[includeMissing]; ok && time.Since(c.builtAt) < indexTTL {
+	if s.index == nil {
+		// 没有登记缓存的 Store（理论上只有零值 Store）：不缓存，每次现算
+		idx, err := s.buildIndex(ctx, includeMissing)
+		if err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(idx)
+		if err != nil {
+			return nil, err
+		}
+		return &IndexSnapshot{Body: body, ETag: etagOf(body)}, nil
+	}
+	s.index.Lock()
+	defer s.index.Unlock()
+	if c, ok := s.index.entries[includeMissing]; ok && time.Since(c.builtAt) < indexTTL {
 		return &IndexSnapshot{Body: c.body, ETag: c.etag}, nil
 	}
 	idx, err := s.buildIndex(ctx, includeMissing)
@@ -239,17 +266,25 @@ func (s *Store) IndexSnapshot(ctx context.Context, includeMissing bool) (*IndexS
 	if err != nil {
 		return nil, err
 	}
-	sum := md5.Sum(body)
-	etag := `"idx-` + hex.EncodeToString(sum[:6]) + `"`
-	indexCache.entries[includeMissing] = cachedIndex{body: body, etag: etag, builtAt: time.Now()}
+	etag := etagOf(body)
+	s.index.entries[includeMissing] = cachedIndex{body: body, etag: etag, builtAt: time.Now()}
 	return &IndexSnapshot{Body: body, ETag: etag}, nil
 }
 
-// InvalidateIndex 清空快照（目前没有写接口，留给后续管理端）。
+func etagOf(body []byte) string {
+	sum := md5.Sum(body)
+	return `"idx-` + hex.EncodeToString(sum[:6]) + `"`
+}
+
+// InvalidateIndex 清空全部 Store 的索引快照（写接口落库后调用）。
 func InvalidateIndex() {
-	indexCache.Lock()
-	indexCache.entries = map[bool]cachedIndex{}
-	indexCache.Unlock()
+	indexCachesMu.Lock()
+	defer indexCachesMu.Unlock()
+	for _, c := range indexCaches {
+		c.Lock()
+		c.entries = map[bool]cachedIndex{}
+		c.Unlock()
+	}
 }
 
 // ---- 可见性 ----
@@ -772,7 +807,9 @@ func (s *Store) loadPhotosForIndex(ctx context.Context, includeMissing bool, vis
 	if !includeMissing {
 		query += ` AND p.missing = 0`
 	}
-	query += ` ORDER BY p.album_id ASC, p.seq ASC`
+	// 同一相册里 seq 会重复（本库 43 组）：并列时 MySQL 与 SQLite 各按各的存储顺序吐，同一份数据两边输出不同，
+	// 而且 MySQL 自己也不保证稳定。统一按主键 id 定序；rel_path 在 SQLite 里带自定义排序规则，排序代价更高。
+	query += ` ORDER BY p.album_id ASC, p.seq ASC, p.id ASC`
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, nil, 0, err

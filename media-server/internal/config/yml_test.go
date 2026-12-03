@@ -39,6 +39,8 @@ func TestLoadMergesAndResolvesPlaceholders(t *testing.T) {
 		"qtools:",
 		"  media:",
 		"    scanArgs: '--root=E:/111/视频 --port=3307 --assign-by=rule --secret=x.yml'",
+		"    sqlitePath: 'E:/111/project/QTools/data/media/catalog.sqlite'",
+		"    sqliteMode: 'shadow'",
 		"  app:",
 		"    jwt:",
 		"      secret: from-secret",
@@ -60,6 +62,9 @@ func TestLoadMergesAndResolvesPlaceholders(t *testing.T) {
 	}
 	if f.JWTSecret != "from-secret" {
 		t.Fatalf("jwt secret = %q", f.JWTSecret)
+	}
+	if f.Media.SQLitePath != "E:/111/project/QTools/data/media/catalog.sqlite" || f.Media.SQLiteMode != "shadow" {
+		t.Fatalf("sqlite keys = %q / %q", f.Media.SQLitePath, f.Media.SQLiteMode)
 	}
 	if f.Media.ScanTimeoutMinutes != 10 || f.Media.MaintainTimeoutMinutes != 0 {
 		t.Fatalf("timeouts = %+v", f.Media)
