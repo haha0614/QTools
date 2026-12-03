@@ -1,7 +1,7 @@
-// media-server：媒体站 Go 骨架。
+// media-server：媒体站 Go 后端。
 //
-// 第一阶段只读：/healthz 与 /api/media/video/{id}，数据先读现有 MySQL。
-// 目标是验证「单文件可执行 + 契约形状」；跑通后再逐页扩接口并切 SQLite。
+// phase 2：站端只读接口（index / persons / person / album / video）+ 文件流
+// （file / thumb / preview / sprite）。数据先读现有 MySQL，SQLite 在 phase 3。
 package main
 
 import (
@@ -20,8 +20,10 @@ import (
 
 func main() {
 	var (
-		addr = flag.String("addr", envOr("MEDIA_ADDR", "127.0.0.1:8091"), "listen address")
-		dsn  = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
+		addr   = flag.String("addr", envOr("MEDIA_ADDR", "127.0.0.1:8091"), "listen address")
+		dsn    = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
+		root   = flag.String("root", envOr("MEDIA_ROOT", "E:/111/视频"), "media root path (qtools.media.rootPath)")
+		thumbs = flag.String("thumbs", envOr("MEDIA_THUMBS", "E:/111/project/QTools/data/media/thumbs"), "thumbs path (qtools.media.thumbsPath)")
 	)
 	flag.Parse()
 
@@ -30,7 +32,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Open(ctx, *dsn)
+	st, err := store.Open(ctx, *dsn, *root, *thumbs)
 	if err != nil {
 		log.Error("open store failed", "err", err)
 		os.Exit(1)
@@ -43,7 +45,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
-		log.Info("media-server listening", "addr", *addr)
+		log.Info("media-server listening", "addr", *addr, "root", *root, "thumbs", *thumbs)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("listen failed", "err", err)
 			stop()

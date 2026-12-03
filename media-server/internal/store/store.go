@@ -47,11 +47,13 @@ type Video struct {
 
 // Store 用 MySQL 读媒体索引。
 type Store struct {
-	db *sql.DB
+	db         *sql.DB
+	rootPath   string
+	thumbsPath string
 }
 
 // Open 打开连接池并做一次 ping。
-func Open(ctx context.Context, dsn string) (*Store, error) {
+func Open(ctx context.Context, dsn, rootPath, thumbsPath string) (*Store, error) {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return nil, err
@@ -62,7 +64,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, rootPath: rootPath, thumbsPath: thumbsPath}, nil
 }
 
 // Close 关闭连接池。
