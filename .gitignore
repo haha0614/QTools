@@ -68,3 +68,8 @@ secret.yml
 
 # 运行时生成物（clean-noise.mjs 每轮重写），不该入库
 doc/watermark/noise-lines.json
+
+# Go 媒体站（P7）：产物不入库，源码在 media-server/
+media-server/media-server
+media-server/media-server.exe
+media-server/dist/
