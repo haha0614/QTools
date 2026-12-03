@@ -28,7 +28,7 @@ import (
 	"qtools/media-server/internal/store"
 )
 
-// ScanConfig 是 qtools.media.* 里扫盘相关的那几项（main.go 从 flag / env 传进来）。
+// ScanConfig 是 qtools.media.* 里扫盘相关的那几项（main.go 按 命令行 > 环境变量 > -config 的 yml > 内置默认 取好传进来）。
 type ScanConfig struct {
 	NodePath      string
 	ScanScript    string
@@ -38,6 +38,12 @@ type ScanConfig struct {
 	FFprobe       string
 	MySQLClient   string
 	CoverSuffixes string
+
+	// 超时档位（分钟），对应 qtools.media.scanTimeoutMinutes / maintainTimeoutMinutes / deriveTimeoutMinutes；
+	// 0 = 没配，按 Java MediaProperties 的缺省值（见 timeoutMinutes）。
+	ScanTimeoutMinutes     int
+	MaintainTimeoutMinutes int
+	DeriveTimeoutMinutes   int
 }
 
 type scanRunner struct {
@@ -426,7 +432,7 @@ func (r *scanRunner) run(jobID int64, jobType string, opts scanOptions) {
 	var counters [2]int
 	exit := -1
 
-	timeout := scanTimeoutMinutes(jobType)
+	timeout := r.timeoutMinutes(jobType)
 	finish := func() {
 		status := "failed"
 		if exit == 0 {
@@ -569,16 +575,25 @@ func (r *scanRunner) environ() []string {
 	return env
 }
 
-// scanTimeoutMinutes 对应 Java timeoutMinutesOf（本期三个 mode 的档位）。
-func scanTimeoutMinutes(jobType string) int {
+// timeoutMinutes 对应 Java timeoutMinutesOf：full → scanTimeoutMinutes，
+// backfill-hash / fix-poster → maintainTimeoutMinutes，其余 → deriveTimeoutMinutes。
+// 没配时按 Java MediaProperties 的字段缺省值（10 / 120 / 720）。
+func (r *scanRunner) timeoutMinutes(jobType string) int {
 	switch jobType {
 	case "full":
-		return 10
+		return scanOr(r.cfg.ScanTimeoutMinutes, 10)
 	case "backfill-hash", "fix-poster":
-		return 120
+		return scanOr(r.cfg.MaintainTimeoutMinutes, 120)
 	default:
-		return 30
+		return scanOr(r.cfg.DeriveTimeoutMinutes, 720)
 	}
+}
+
+func scanOr(v, def int) int {
+	if v > 0 {
+		return v
+	}
+	return def
 }
 
 // scanParseLine 对应 Java parseFullLine：total 取源条数行，done 取落库回读行。

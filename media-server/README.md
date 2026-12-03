@@ -28,7 +28,7 @@
 | 管理端写：`PUT rating-policy`、库根 CRUD、视频/相册评级、批量评级、审核状态/采纳 | ✅ phase 3c-1 |
 | 管理端写：工作室 / 人物 CRUD | ✅ phase 3c-2 |
 | 站端编辑：`GET tags`、视频 meta 读写、简介读写、相册标题/备注 | ✅ phase 3c-3a |
-| 管理端写：回收站恢复、扫描任务、编辑弹层（标签/人物/工作室替换） | ⏳ phase 3c-3b |
+| 管理端写：回收站恢复、扫描任务、编辑弹层（标签/人物/工作室替换） | ✅ phase 3c-3b（真实扫描已与 8080 对照，合同 §7.15） |
 | SQLite 存储 | ⏳ phase 4（目前读现有 MySQL） |
 | Vue `dist` 嵌入 exe | ⏳ phase 5 |
 
@@ -40,16 +40,21 @@ Go 工具链放在仓库外（`tools/` 已 gitignore），本机解压在 `tools
 export PATH="/e/111/project/QTools/tools/go1.27.4/bin:$PATH"
 export GOPROXY=https://goproxy.cn,direct   # 本机 proxy.golang.org 不通
 cd QTools/media-server
-go build -trimpath -ldflags "-s -w" -o media-server.exe ./cmd/media-server
+go build -trimpath -ldflags "-s -w" -o ../../tools/media-server.exe ./cmd/media-server
 ```
 
-产物约 8.0 MB（含 MySQL 驱动），`media-server.exe` 不入库。
+产物约 9.8 MB（含 MySQL 驱动 + yaml.v3），`media-server.exe` 不入库。**产物要放在 `<ROOT>/tools/` 下再启动**：
+回收站 / 扫描要写媒体根，放在别的目录运行时写库根会被拒（HANDOFF §37.39）。
 
 ## 运行
 
 ```bash
-./media-server.exe -addr 127.0.0.1:8091
-# 或
+# 推荐：读与 8080 同一份配置（先 application.yml 再 secret.yml，后者覆盖前者）
+./media-server.exe -addr 127.0.0.1:8091 \
+  -config <ROOT>/config/application.yml \
+  -config <ROOT>/QTools/qtools-admin/src/main/resources/secret.yml
+
+# 或全部走 flag / 环境变量
 MEDIA_ADDR=127.0.0.1:8091 \
 MEDIA_DSN='root:***@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local' \
 MEDIA_ROOT='E:/111/视频' \
@@ -57,20 +62,32 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 ./media-server.exe
 ```
 
-| 参数 | 环境变量 | 默认值 | 对应 Java 配置 |
+每一项的优先级：**命令行 > 环境变量 > `-config` 的 yml > 内置默认值**。`-config` 读 `qtools.home`、
+`qtools.media.*`（rootPath / thumbsPath / trashPath / nodePath / scanScript / scanOutPath / scanArgs / ffmpeg / ffprobe /
+mysqlClient / scan.coverSuffixes / scanTimeoutMinutes / maintainTimeoutMinutes / deriveTimeoutMinutes）与 `qtools.app.jwt.secret`；
+`${qtools.home:…}` 占位符按 `-home` > `QTOOLS_HOME` > yml 解析，解析不了直接退出。
+
+| 参数 | 环境变量 | 内置默认值 | 对应配置 |
 |---|---|---|---|
+| `-config`（可重复） | `MEDIA_CONFIG`（逗号分隔） | 空 = 不读 yml | 与 Java `spring.config.additional-location` 同一批文件 |
+| `-home` | `QTOOLS_HOME` | yml 里的 `qtools.home` | `qtools.home` |
 | `-addr` | `MEDIA_ADDR` | `127.0.0.1:8091` | — |
 | `-dsn` | `MEDIA_DSN` | 本机开发库 | `spring.datasource` |
 | `-root` | `MEDIA_ROOT` | `E:/111/视频` | `qtools.media.rootPath` |
 | `-thumbs` | `MEDIA_THUMBS` | `<repo>/data/media/thumbs` | `qtools.media.thumbsPath` |
-| `-jwt-secret` | `MEDIA_JWT_SECRET` | 空 | `qtools.app.jwt.secret`（secret.yml） |
+| `-trash` | `MEDIA_TRASH` | `<root>/_媒体站/trash` | `qtools.media.trashPath` |
+| `-node` / `-scan-script` / `-scan-out` / `-scan-args` | `MEDIA_NODE` / `MEDIA_SCAN_SCRIPT` / `MEDIA_SCAN_OUT` / `MEDIA_SCAN_ARGS` | 便携布局本机值 | `qtools.media.nodePath / scanScript / scanOutPath / scanArgs` |
+| `-ffmpeg` / `-ffprobe` / `-mysql` | `MEDIA_FFMPEG` / `MEDIA_FFPROBE` / `MEDIA_MYSQL` | 便携布局本机值 | `qtools.media.ffmpeg / ffprobe / mysqlClient` |
+| `-cover-suffixes` | `MEDIA_COVER_SUFFIXES` | `-封面,-cover,_cover,_封面` | `qtools.media.scan.coverSuffixes` |
+| `-jwt-secret` | `MEDIA_JWT_SECRET` | 空（有 `-config` 时取 secret.yml） | `qtools.app.jwt.secret` |
 | `-jwt-issuer` | `MEDIA_JWT_ISSUER` | `qtools-app` | `qtools.app.jwt.issuer` |
 | `-jwt-expire-days` | `MEDIA_JWT_EXPIRE_DAYS` | `7` | `qtools.app.jwt.expireDays` |
 
 - 默认端口 **8091**，不碰 8080 的 Java 站；切流前只做对照验证。
+- **触发扫描前必须带 `-config`**（或显式 `-scan-args`）：内置默认的 `scanArgs` 只是应急兜底，部署机的 `config/application.yml`
+  才是 8080 实际用的那份（2026-12-03 两份差一个 `--assign-by=rule`，直接真扫会按目录归册，见合同 §7.15）。
 - DSN 里的密码是本地开发库默认值，正式部署用环境变量覆盖。
-- `MEDIA_JWT_SECRET` 缺失或不足 32 字节时**登录态关闭**（一切按游客），启动日志会 WARN；本地联调可从
-  `QTools/qtools-admin/src/main/resources/secret.yml` 的 `qtools.app.jwt.secret` 取值。
+- `MEDIA_JWT_SECRET` 缺失或不足 32 字节时**登录态关闭**（一切按游客），启动日志会 WARN；带 `-config` 时自动取 secret.yml。
 
 ## 与 Java 版的已知差异
 
@@ -88,7 +105,8 @@ MEDIA_THUMBS='E:/111/project/QTools/data/media/thumbs' \
 ## 目录
 
 ```
-cmd/media-server/main.go        启动 + 优雅退出 + 配置
+cmd/media-server/main.go        启动 + 优雅退出 + 配置（命令行 > 环境变量 > -config 的 yml > 内置默认）
+internal/config/yml.go         读与 Java 同源的 application.yml / secret.yml（qtools.media.*、占位符解析）
 internal/auth/jwt.go            app token 校验（HS256 / iss / scope / jti / sub）
 internal/store/store.go         MySQL 连接、视频详情（phase 1）
 internal/store/auth.go          token → 账号、角色、/api/app/auth/me
