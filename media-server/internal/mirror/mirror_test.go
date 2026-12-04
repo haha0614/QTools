@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -237,4 +238,35 @@ func TestOpenPathWithSpecialChars(t *testing.T) {
 	if err := db.QueryRow("SELECT 'ok'").Scan(&v); err != nil || v != "ok" {
 		t.Fatalf("query = %q err=%v", v, err)
 	}
+}
+
+// TestCollationConcurrent 回归：Collator 不能共用（phase 5 取帧带来并发读时踩到过 panic）。
+// 用 -race 跑更有意义：go test -race ./internal/mirror/ -run TestCollationConcurrent
+func TestCollationConcurrent(t *testing.T) {
+	if err := Register(); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	samples := []string{"念念", "剪辑", "田曦薇", "喵小吉 Aeolian-2", "素人", "小鱼", "Ａ", "a", "1", "１", ""}
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				a := samples[(n+j)%len(samples)]
+				b := samples[(n*j+3)%len(samples)]
+				// 只要求不 panic、给出自洽结果
+				if compareCollate(a, a) != 0 {
+					t.Errorf("compareCollate(%q,%q) != 0", a, a)
+					return
+				}
+				x, y := compareCollate(a, b), compareCollate(b, a)
+				if x != -y {
+					t.Errorf("compareCollate 不对称：%q vs %q → %d / %d", a, b, x, y)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

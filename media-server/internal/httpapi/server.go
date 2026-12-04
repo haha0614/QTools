@@ -23,12 +23,16 @@ type Server struct {
 	expireDays int
 	limiter    *loginLimiter
 	scan       *scanRunner
+	ffmpeg     string        // 实时取帧用的 ffmpeg（qtools.media.ffmpeg）
+	frames     *frameLimiter // 取帧并发名额 + 同键去重
 }
 
 // New 构造 handler（Go 1.22 起的方法+路径模式）。
 func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays int, scanCfg ScanConfig) http.Handler {
 	s := &Server{store: st, auth: verifier, log: log, expireDays: expireDays, limiter: newLoginLimiter()}
 	s.scan = &scanRunner{store: st, cfg: scanCfg, log: log}
+	s.ffmpeg = scanCfg.FFmpeg
+	s.frames = newFrameLimiter(scanCfg.MaxFrame)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 
@@ -144,6 +148,7 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("GET /api/media/preview/p/{i}", s.previewPhotoByHash)
 	mux.HandleFunc("GET /api/media/preview/p/{albumId}/{i}", s.previewPhoto)
 	mux.HandleFunc("GET /api/media/sprite/{id}", s.sprite)
+	mux.HandleFunc("GET /api/media/frame/{id}", s.frame)
 
 	return s.withCORS(s.withLogging(mux))
 }

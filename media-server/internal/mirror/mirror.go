@@ -45,13 +45,27 @@ var (
 	registerErr  error
 )
 
+// collators 给每条 SQLite 连接/每次比较借一个 Collator。
+//
+// 为什么不能共用一个：golang.org/x/text/collate.Collator 内部带可变的迭代器状态，
+// 并发调用 CompareString 会互相踩（实测：8 个并发目录读就 panic「index out of range [1] with length 0」
+// 在 collate.(*iter).nextPrimary，随后该连接上的查询挂死）。sync.Pool 每条 goroutine 各借一个，
+// 既安全又不用把比较串行化。
+var collators = sync.Pool{New: func() any { return collate.New(language.Und, collate.Loose) }}
+
+// compareCollate 是注册给 SQLite 的比较函数（utf8mb4_0900_ai_ci 的近似口径，见 Register 注释）。
+func compareCollate(a, b string) int {
+	c := collators.Get().(*collate.Collator)
+	defer collators.Put(c)
+	return c.CompareString(a, b)
+}
+
 // Register 注册排序规则与 now()。SQLite 要求在第一次打开连接之前注册，
 // Open 与 Import 都会先调它；重复调用没有副作用。
 func Register() error {
 	registerOnce.Do(func() {
 		// Loose = 忽略大小写 + 重音 + 全 / 半角，三项都与 utf8mb4_0900_ai_ci 一致（MySQL 实测：Ａ = A、ａ = a、１ = 1）
-		c := collate.New(language.Und, collate.Loose)
-		if registerErr = sqlite.RegisterCollationUtf8(Collation, c.CompareString); registerErr != nil {
+		if registerErr = sqlite.RegisterCollationUtf8(Collation, compareCollate); registerErr != nil {
 			return
 		}
 		// store 里的 SQL 是 MySQL 方言：CURRENT_TIMESTAMP 在 MySQL 是会话时区的当前时间，

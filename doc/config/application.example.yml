@@ -27,6 +27,8 @@ qtools:
     # ---- 随仓库走的工具（仓库在别处时一并改）----
     thumbsPath: 'D:/project/QTools-All/data/media/thumbs'
     ffmpeg: 'D:/project/QTools-All/data/media/runtime/ffmpeg.exe'
+    # 实时取帧（/api/media/frame/{id}）的并发上限；缺省 4，与 Java MediaProperties.maxFrame 一致
+    maxFrame: 4
     mysqlClient: 'D:/project/QTools-All/tools/mysql/bin/mysql.exe'
     nodePath: 'D:/project/QTools-All/tools/node/node.exe'
     # ---- 扫描 / 缩略图：参数串里的 --root= 必须与 rootPath 一致且加引号 ----

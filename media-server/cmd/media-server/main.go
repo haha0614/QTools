@@ -70,6 +70,7 @@ func main() {
 		ffprobe     = flag.String("ffprobe", envOr("MEDIA_FFPROBE", ""), "ffprobe path (qtools.media.ffprobe → MS_FFPROBE)")
 		mysqlClient = flag.String("mysql", envOr("MEDIA_MYSQL", ""), "mysql client path (qtools.media.mysqlClient → MS_MYSQL)")
 		coverSuffix = flag.String("cover-suffixes", envOr("MEDIA_COVER_SUFFIXES", ""), "cover suffix list, comma separated (qtools.media.scan.coverSuffixes → MS_COVER_SUFFIXES)")
+		maxFrame    = flag.Int("max-frame", envIntOr("MEDIA_MAX_FRAME", 0), "max concurrent frame grabs (qtools.media.maxFrame; default 4)")
 
 		// SQLite 镜像（phase 4）：文件位置、使用方式，以及两个一次性命令
 		sqliteFile   = flag.String("sqlite", envOr("MEDIA_SQLITE", ""), "SQLite mirror file (qtools.media.sqlitePath; default <dir of -thumbs>/catalog.sqlite)")
@@ -132,6 +133,15 @@ func main() {
 		deriveTimeout = n
 	}
 
+	// 取帧并发名额：命令行 > 环境变量 > yml > 默认 4（同 Java MediaProperties.maxFrame）
+	frameLimit := *maxFrame
+	if !explicit["max-frame"] && os.Getenv("MEDIA_MAX_FRAME") == "" && media.MaxFrame > 0 {
+		frameLimit = media.MaxFrame
+	}
+	if frameLimit <= 0 {
+		frameLimit = 4
+	}
+
 	finalRoot := take(root, "root", "MEDIA_ROOT", defRoot, func(m config.Media) string { return m.RootPath })
 	finalThumbs := take(thumbs, "thumbs", "MEDIA_THUMBS", defThumbs, func(m config.Media) string { return m.ThumbsPath })
 	finalTrash := take(trash, "trash", "MEDIA_TRASH", "", func(m config.Media) string { return m.TrashPath })
@@ -144,6 +154,7 @@ func main() {
 		FFprobe:                take(ffprobe, "ffprobe", "MEDIA_FFPROBE", defFFprobe, func(m config.Media) string { return m.FFprobe }),
 		MySQLClient:            take(mysqlClient, "mysql", "MEDIA_MYSQL", defMySQL, func(m config.Media) string { return m.MySQLClient }),
 		CoverSuffixes:          take(coverSuffix, "cover-suffixes", "MEDIA_COVER_SUFFIXES", defCover, func(m config.Media) string { return strings.Join(m.CoverSuffixes, ",") }),
+		MaxFrame:               frameLimit,
 		ScanTimeoutMinutes:     scanTimeout,
 		MaintainTimeoutMinutes: maintainTimeout,
 		DeriveTimeoutMinutes:   deriveTimeout,

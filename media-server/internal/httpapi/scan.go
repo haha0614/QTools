@@ -39,6 +39,9 @@ type ScanConfig struct {
 	MySQLClient   string
 	CoverSuffixes string
 
+	// 取帧并发名额（qtools.media.maxFrame）；0 = 没配，按 Java MediaProperties 缺省 4。
+	MaxFrame int
+
 	// 超时档位（分钟），对应 qtools.media.scanTimeoutMinutes / maintainTimeoutMinutes / deriveTimeoutMinutes；
 	// 0 = 没配，按 Java MediaProperties 的缺省值（见 timeoutMinutes）。
 	ScanTimeoutMinutes     int
