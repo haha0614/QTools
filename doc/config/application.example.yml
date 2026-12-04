@@ -16,6 +16,13 @@
 #
 # 校验：node scripts/doctor.mjs 的 config 项会检查键是否齐全、路径是否存在、
 #       有没有残留旧机器路径（E:/111）或旧源站域名
+#
+# Go 媒体站（tools/media-server.exe）额外说明（2026-12-04，HANDOFF §37.46）：
+#   - 它**没有**内置的本机路径与库口令：rootPath / thumbsPath 缺了会直接退出并提示；
+#     其余工具路径（node / ffmpeg / ffprobe / mysql / scanScript / scanOutPath）按 qtools.home 推导。
+#   - 库口令读 secret.yml 的 spring.datasource.druid.master.password（或环境变量
+#     SPRING_DATASOURCE_DRUID_MASTER_PASSWORD），也可用 -dsn / MEDIA_DSN 给完整 DSN 覆盖。
+#   - 启动日志里有一行 media config（root / thumbs / scanArgs / ffmpeg），排障先看它。
 # ============================================================
 qtools:
   home: D:/project/QTools-All

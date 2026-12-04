@@ -213,3 +213,28 @@ func makeJPEG(t *testing.T, w, h int) []byte {
 }
 
 var _ = math.Round
+
+// 扫描子进程必须拿到 MYSQL_PWD（scan-media.js 的口令优先级：MYSQL_PWD > --secret=），
+// 否则 scanArgs 不带 --secret 时会直接报「没给密码」。
+func TestScanEnvCarriesMySQLPassword(t *testing.T) {
+	r := &scanRunner{cfg: ScanConfig{MySQLPassword: "pw-test", FFmpeg: "ff", FFprobe: "fp", MySQLClient: "my"}}
+	env := r.environ()
+	want := map[string]bool{"MYSQL_PWD=pw-test": false, "MS_FFMPEG=ff": false, "MS_FFPROBE=fp": false, "MS_MYSQL=my": false}
+	for _, kv := range env {
+		if _, ok := want[kv]; ok {
+			want[kv] = true
+		}
+	}
+	for k, seen := range want {
+		if !seen {
+			t.Fatalf("子进程环境缺少 %s", k)
+		}
+	}
+	// 没配口令时不要塞一个空的 MYSQL_PWD（会把外部环境里的值覆盖掉）
+	r2 := &scanRunner{}
+	for _, kv := range r2.environ() {
+		if strings.HasPrefix(kv, "MYSQL_PWD=") && kv == "MYSQL_PWD=" {
+			t.Fatal("不应写入空的 MYSQL_PWD")
+		}
+	}
+}

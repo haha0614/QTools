@@ -42,6 +42,10 @@ type ScanConfig struct {
 	// 取帧并发名额（qtools.media.maxFrame）；0 = 没配，按 Java MediaProperties 缺省 4。
 	MaxFrame int
 
+	// MySQLPassword 交给扫描子进程的 MYSQL_PWD（scan-media.js 的口令优先级：MYSQL_PWD > --secret=）。
+	// 有了它，scanArgs 不带 --secret 也能跑。
+	MySQLPassword string
+
 	// 超时档位（分钟），对应 qtools.media.scanTimeoutMinutes / maintainTimeoutMinutes / deriveTimeoutMinutes；
 	// 0 = 没配，按 Java MediaProperties 的缺省值（见 timeoutMinutes）。
 	ScanTimeoutMinutes     int
@@ -574,6 +578,9 @@ func (r *scanRunner) environ() []string {
 	}
 	if r.cfg.CoverSuffixes != "" {
 		env = append(env, "MS_COVER_SUFFIXES="+r.cfg.CoverSuffixes)
+	}
+	if r.cfg.MySQLPassword != "" {
+		env = append(env, "MYSQL_PWD="+r.cfg.MySQLPassword)
 	}
 	return env
 }

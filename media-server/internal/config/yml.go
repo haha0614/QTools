@@ -43,17 +43,28 @@ type Media struct {
 	DeriveTimeoutMinutes   int // 其余 mode（thumb / sprite / preview / gc）
 }
 
+// DB 是数据库连接信息（Go 版不再内置口令，全部从这里 / 环境变量来）。
+type DB struct {
+	URL      string // spring.datasource.druid.master.url（jdbc:mysql://…，可缺省）
+	Username string // spring.datasource.druid.master.username（缺省 root）
+	Password string // spring.datasource.druid.master.password（secret.yml 或环境变量）
+	Port     int    // qtools.db.port（缺省 3307）
+}
+
 // File 是一次加载的结果。Home 是 qtools.home 的解析值（占位符 ${qtools.home:...} 用它展开）。
 type File struct {
-	Home      string
-	Media     Media
-	JWTSecret string // qtools.app.jwt.secret（部署时在 secret.yml 里）
+	Home       string
+	Media      Media
+	DB         DB
+	JWTSecret  string // qtools.app.jwt.secret（部署时在 secret.yml 里）
+	SecretFile string // 提供库口令的那个文件（扫描脚本的 --secret= 用它）
 }
 
 // Load 依次读取 paths 并按「后者覆盖前者」合并（同 Spring additional-location 的顺序语义）。
 // homeFlag 是 -home 传入的值；为空时依次看环境变量 QTOOLS_HOME、yml 里的 qtools.home。
 func Load(paths []string, homeFlag string) (*File, error) {
 	root := map[string]any{}
+	var secretFile string
 	for _, p := range paths {
 		if strings.TrimSpace(p) == "" {
 			continue
@@ -67,6 +78,9 @@ func Load(paths []string, homeFlag string) (*File, error) {
 			return nil, fmt.Errorf("解析配置 %s：%w", p, err)
 		}
 		merge(root, doc)
+		if pw, _ := dig(doc, "spring", "datasource", "druid", "master", "password").(string); strings.TrimSpace(pw) != "" {
+			secretFile = p
+		}
 	}
 
 	res := &resolver{env: os.Getenv}
@@ -117,6 +131,24 @@ func Load(paths []string, homeFlag string) (*File, error) {
 		secret = strings.TrimSpace(v)
 	}
 
+	var db DB
+	for _, k := range []struct {
+		keys []string
+		dst  *string
+	}{
+		{[]string{"spring", "datasource", "druid", "master", "url"}, &db.URL},
+		{[]string{"spring", "datasource", "druid", "master", "username"}, &db.Username},
+		{[]string{"spring", "datasource", "druid", "master", "password"}, &db.Password},
+	} {
+		s, _ := dig(root, k.keys...).(string)
+		v, err := res.resolve(s, strings.Join(k.keys, "."))
+		if err != nil {
+			return nil, err
+		}
+		*k.dst = strings.TrimSpace(v)
+	}
+	db.Port = intOf(root, "qtools", "db", "port")
+
 	m.CoverSuffixes = listOf(root, "qtools", "media", "scan", "coverSuffixes")
 	m.SQLiteSyncSeconds = intOf(root, "qtools", "media", "sqliteSyncSeconds")
 	m.MaxFrame = intOf(root, "qtools", "media", "maxFrame")
@@ -124,7 +156,7 @@ func Load(paths []string, homeFlag string) (*File, error) {
 	m.MaintainTimeoutMinutes = intOf(root, "qtools", "media", "maintainTimeoutMinutes")
 	m.DeriveTimeoutMinutes = intOf(root, "qtools", "media", "deriveTimeoutMinutes")
 
-	return &File{Home: home, Media: m, JWTSecret: secret}, nil
+	return &File{Home: home, Media: m, DB: db, JWTSecret: secret, SecretFile: secretFile}, nil
 }
 
 // ---------------- 解析辅助 ----------------

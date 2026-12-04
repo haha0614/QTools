@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,21 +29,13 @@ import (
 	"qtools/media-server/internal/web"
 )
 
-// 内置默认值：便携布局的本机值，只在没有 -config、也没有对应 flag / 环境变量时才用到。
-// 部署机应以 -config 指向 Java 加载的同一份 application.yml —— 第一版把这些值手抄在这里当默认值，
-// 抄的是 jar 内的模板而不是部署机实际加载的那份，扫描参数因此差了一个 --assign-by=rule（HANDOFF §37.41）。
-// 兜底默认值同步改成与部署机 config/application.yml 一致，避免无参启动时又按另一套规则归册。
+// 内置默认值只保留「与机器无关」的那部分：工具路径一律从 qtools.home 推导（便携布局），
+// 媒体根与库口令没有通用缺省 —— 缺了就直接报错并说清怎么配，不再内置本机绝对路径。
+//
+// 为什么改（2026-12-04）：这个 exe 是单文件交付物（dist 都嵌进去了），以前把
+// E:/111/... 七条路径和库口令明文写在源码里，等于把本机的目录结构与口令一起发出去。
 const (
-	defRoot       = "E:/111/视频"
-	defThumbs     = "E:/111/project/QTools/data/media/thumbs"
-	defNode       = "E:/111/project/QTools/tools/node/node.exe"
-	defScanScript = "E:/111/project/QTools/QTools/doc/media-import/scan-media.js"
-	defScanOut    = "E:/111/project/QTools/uploadPath/media-scan"
-	defScanArgs   = "--root=E:/111/视频 --port=3307 --album-mode=prefix --assign-by=rule --secret=E:/111/project/QTools/QTools/qtools-admin/src/main/resources/secret.yml"
-	defFFmpeg     = "E:/111/project/QTools/data/media/runtime/ffmpeg.exe"
-	defFFprobe    = "E:/111/project/QTools/data/media/runtime/ffprobe.exe"
-	defMySQL      = "E:/111/project/QTools/tools/mysql/bin/mysql.exe"
-	defCover      = "-封面,-cover,_cover,_封面"
+	defCover = "-封面,-cover,_cover,_封面"
 
 	// 扫描超时档位（分钟），同 Java MediaProperties 的缺省值
 	defScanTimeout     = 10  // type=full
@@ -50,10 +43,100 @@ const (
 	defDeriveTimeout   = 720 // 其余 mode
 )
 
+// homeDefaults 按便携布局从 qtools.home 推导工具路径（不写死任何本机绝对路径）。
+// 返回空串表示「没配 home，也就推导不出来」，由调用方决定是报错还是留空。
+func homeDefaults(home string) (thumbs, node, scanScript, scanOut, ffmpeg, ffprobe, mysql string) {
+	h := filepath.ToSlash(strings.TrimSpace(home))
+	if h == "" {
+		return "", "", "", "", "", "", ""
+	}
+	return h + "/data/media/thumbs",
+		h + "/tools/node/node.exe",
+		h + "/QTools/doc/media-import/scan-media.js",
+		h + "/uploadPath/media-scan",
+		h + "/data/media/runtime/ffmpeg.exe",
+		h + "/data/media/runtime/ffprobe.exe",
+		h + "/tools/mysql/bin/mysql.exe"
+}
+
+// buildDSN 组装 MySQL DSN：命令行 / 环境变量给了就原样用，否则用 secret.yml 里的口令 +
+// application.yml 里的 url/username（缺项按 127.0.0.1:3307/qtools、root 兜底）。
+// 口令为空直接报错 —— 绝不回落到源码里的字面量。
+func buildDSN(explicitDSN bool, dsnFlag string, cfg *config.File, port int) (string, string, error) {
+	if explicitDSN {
+		return dsnFlag, passwordOfDSN(dsnFlag), nil
+	}
+	pw := strings.TrimSpace(os.Getenv("SPRING_DATASOURCE_DRUID_MASTER_PASSWORD"))
+	user, host, name := "root", "127.0.0.1", "qtools"
+	if cfg != nil {
+		if cfg.DB.Password != "" {
+			pw = cfg.DB.Password
+		}
+		if cfg.DB.Username != "" {
+			user = cfg.DB.Username
+		}
+		if h, p, d, ok := parseJDBC(cfg.DB.URL); ok {
+			host, name = h, d
+			if p > 0 {
+				port = p
+			}
+		}
+	}
+	if pw == "" {
+		return "", "", fmt.Errorf("没有数据库口令：用 -dsn 或 MEDIA_DSN 给完整 DSN，或在 -config 的 secret.yml 里配 spring.datasource.druid.master.password（部署可用环境变量 SPRING_DATASOURCE_DRUID_MASTER_PASSWORD）")
+	}
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=true&loc=Local", user, pw, host, port, name), pw, nil
+}
+
+// passwordOfDSN 从 user:pass@tcp(...) 里取出口令（给扫描子进程的 MYSQL_PWD 用）。
+func passwordOfDSN(dsn string) string {
+	at := strings.LastIndex(dsn, "@tcp(")
+	if at < 0 {
+		return ""
+	}
+	cred := dsn[:at]
+	if i := strings.IndexByte(cred, ':'); i >= 0 {
+		return cred[i+1:]
+	}
+	return ""
+}
+
+// parseJDBC 解析 jdbc:mysql://host:port/db?params 里的三段；缺项返回 ok=false。
+func parseJDBC(raw string) (host string, port int, name string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	const prefix = "jdbc:mysql://"
+	if !strings.HasPrefix(raw, prefix) {
+		return "", 0, "", false
+	}
+	raw = strings.TrimPrefix(raw, prefix)
+	if raw == "" {
+		return "", 0, "", false
+	}
+	hostPart, rest, found := strings.Cut(raw, "/")
+	if !found {
+		return "", 0, "", false
+	}
+	if i := strings.IndexByte(rest, '?'); i >= 0 {
+		rest = rest[:i]
+	}
+	name = strings.TrimSpace(rest)
+	host = hostPart
+	if h, p, found := strings.Cut(hostPart, ":"); found {
+		host = h
+		if n, err := strconv.Atoi(p); err == nil {
+			port = n
+		}
+	}
+	if host == "" || name == "" {
+		return "", 0, "", false
+	}
+	return host, port, name, true
+}
+
 func main() {
 	var (
 		addr      = flag.String("addr", envOr("MEDIA_ADDR", "127.0.0.1:8091"), "listen address")
-		dsn       = flag.String("dsn", envOr("MEDIA_DSN", "root:dqq1107.@tcp(127.0.0.1:3307)/qtools?charset=utf8mb4&parseTime=true&loc=Local"), "mysql dsn")
+		dsn       = flag.String("dsn", envOr("MEDIA_DSN", ""), "mysql dsn (user:pass@tcp(host:port)/db)；空 = 用 -config 的 spring.datasource.* 拼（口令来自 secret.yml 或 SPRING_DATASOURCE_DRUID_MASTER_PASSWORD）")
 		root      = flag.String("root", envOr("MEDIA_ROOT", ""), "media root path (qtools.media.rootPath)")
 		thumbs    = flag.String("thumbs", envOr("MEDIA_THUMBS", ""), "thumbs path (qtools.media.thumbsPath)")
 		trash     = flag.String("trash", envOr("MEDIA_TRASH", ""), "trash path (qtools.media.trashPath; empty = <root>/_媒体站/trash)")
@@ -122,6 +205,17 @@ func main() {
 	if yml != nil {
 		media = yml.Media
 	}
+
+	// 数据库连接：命令行 / 环境变量给完整 DSN 就原样用；否则用 secret.yml 的口令拼（不再内置明文口令）
+	dbPort := 3307
+	if yml != nil && yml.DB.Port > 0 {
+		dbPort = yml.DB.Port
+	}
+	finalDSN, dbPassword, err := buildDSN(explicit["dsn"] || os.Getenv("MEDIA_DSN") != "", *dsn, yml, dbPort)
+	if err != nil {
+		log.Error(err.Error())
+		os.Exit(1)
+	}
 	scanTimeout, maintainTimeout, deriveTimeout := defScanTimeout, defMaintainTimeout, defDeriveTimeout
 	if n := media.ScanTimeoutMinutes; n > 0 {
 		scanTimeout = n
@@ -142,9 +236,32 @@ func main() {
 		frameLimit = 4
 	}
 
-	finalRoot := take(root, "root", "MEDIA_ROOT", defRoot, func(m config.Media) string { return m.RootPath })
+	// 工具路径按 qtools.home 推导（便携布局），媒体根没有通用缺省。
+	homeDir := strings.TrimSpace(*home)
+	if homeDir == "" && yml != nil {
+		homeDir = strings.TrimSpace(yml.Home)
+	}
+	if homeDir == "" {
+		homeDir = strings.TrimSpace(os.Getenv("QTOOLS_HOME"))
+	}
+	defThumbs, defNode, defScanScript, defScanOut, defFFmpeg, defFFprobe, defMySQL := homeDefaults(homeDir)
+
+	finalRoot := take(root, "root", "MEDIA_ROOT", "", func(m config.Media) string { return m.RootPath })
 	finalThumbs := take(thumbs, "thumbs", "MEDIA_THUMBS", defThumbs, func(m config.Media) string { return m.ThumbsPath })
 	finalTrash := take(trash, "trash", "MEDIA_TRASH", "", func(m config.Media) string { return m.TrashPath })
+	if finalRoot == "" || finalThumbs == "" {
+		log.Error("缺少媒体根 / 缩略图目录：在 -config 的 application.yml 里配 qtools.media.rootPath / thumbsPath，" +
+			"或用 -root / -thumbs（环境变量 MEDIA_ROOT / MEDIA_THUMBS）。Go 版不再内置本机绝对路径。")
+		os.Exit(1)
+	}
+	// 扫描参数缺省值按实际取到的值拼，不再写死 E:/111 的路径
+	defScanArgs := ""
+	if finalRoot != "" {
+		defScanArgs = "--root=" + finalRoot + " --port=" + strconv.Itoa(dbPort) + " --album-mode=prefix --assign-by=rule"
+		if yml != nil && yml.SecretFile != "" {
+			defScanArgs += " --secret=" + yml.SecretFile
+		}
+	}
 	scan := httpapi.ScanConfig{
 		NodePath:               take(node, "node", "MEDIA_NODE", defNode, func(m config.Media) string { return m.NodePath }),
 		ScanScript:             take(scanScript, "scan-script", "MEDIA_SCAN_SCRIPT", defScanScript, func(m config.Media) string { return m.ScanScript }),
@@ -155,10 +272,14 @@ func main() {
 		MySQLClient:            take(mysqlClient, "mysql", "MEDIA_MYSQL", defMySQL, func(m config.Media) string { return m.MySQLClient }),
 		CoverSuffixes:          take(coverSuffix, "cover-suffixes", "MEDIA_COVER_SUFFIXES", defCover, func(m config.Media) string { return strings.Join(m.CoverSuffixes, ",") }),
 		MaxFrame:               frameLimit,
+		MySQLPassword:          dbPassword,
 		ScanTimeoutMinutes:     scanTimeout,
 		MaintainTimeoutMinutes: maintainTimeout,
 		DeriveTimeoutMinutes:   deriveTimeout,
 	}
+	// 启动时把「实际解析出来的」配置打一遍：单文件交付后排障第一眼看这里
+	log.Info("media config", "root", finalRoot, "thumbs", finalThumbs, "scanArgs", scan.ScanArgs, "ffmpeg", scan.FFmpeg)
+
 	finalSecret := take(jwtSecret, "jwt-secret", "MEDIA_JWT_SECRET", "", nil)
 	if finalSecret == "" && yml != nil {
 		finalSecret = yml.JWTSecret
@@ -185,13 +306,13 @@ func main() {
 		log.Info("sqlite mirror", "mode", sqliteModeVal, "file", sqlitePath, "syncInterval", syncInterval)
 	}
 	if *sqliteImport || *sqliteVerify {
-		os.Exit(sqliteOneShot(log, *dsn, sqlitePath, *sqliteVerify))
+		os.Exit(sqliteOneShot(log, finalDSN, sqlitePath, *sqliteVerify))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Open(ctx, *dsn, finalRoot, finalThumbs, finalTrash)
+	st, err := store.Open(ctx, finalDSN, finalRoot, finalThumbs, finalTrash)
 	if err != nil {
 		log.Error("open store failed", "err", err)
 		os.Exit(1)
@@ -210,7 +331,7 @@ func main() {
 		log.Warn("MEDIA_JWT_SECRET 未配置或不足 32 字节：登录态关闭，一切按游客处理")
 	}
 
-	lite, syncer := startMirror(ctx, log, *dsn, sqlitePath, sqliteModeVal, syncInterval)
+	lite, syncer := startMirror(ctx, log, finalDSN, sqlitePath, sqliteModeVal, syncInterval)
 	if lite != nil {
 		defer lite.Close()
 	}
