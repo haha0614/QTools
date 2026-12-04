@@ -70,6 +70,14 @@ func New(st *store.Store, verifier *auth.Verifier, log *slog.Logger, expireDays 
 	mux.HandleFunc("PUT /api/media/album/{id}", s.stationUpdateAlbum)
 	mux.HandleFunc("PUT /api/media/album/{id}/note", s.stationUpdateAlbumNote)
 
+	// 站端只读补充：工作室 / 评级档 / 字幕 / 转码流
+	mux.HandleFunc("GET /api/media/studios", s.stationStudios)
+	mux.HandleFunc("GET /api/media/studio/{id}", s.stationStudio)
+	mux.HandleFunc("GET /api/media/studio/{id}/videos", s.stationStudioVideos)
+	mux.HandleFunc("GET /api/media/ratings", s.stationRatings)
+	mux.HandleFunc("GET /api/media/sub", s.mediaSub)
+	mux.HandleFunc("GET /api/media/stream", s.mediaStream)
+
 	// 管理端只读（仅站长）
 	mux.HandleFunc("GET /api/media/admin/roots", s.adminRoots)
 	mux.HandleFunc("GET /api/media/admin/rating-policy", s.adminRatingPolicy)
@@ -345,6 +353,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 func writeError(w http.ResponseWriter, code int, msg string) {
 	body, _ := json.Marshal(map[string]string{"error": msg})
 	w.Header().Set("Content-Type", "application/json;charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store") // Java MediaExceptionHandler 对所有错误响应都加这一条
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(code)
 	_, _ = w.Write(body)
