@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"qtools/media-server/internal/mirror"
 	"qtools/media-server/internal/shadow"
 	"qtools/media-server/internal/store"
+	"qtools/media-server/internal/web"
 )
 
 // 内置默认值：便携布局的本机值，只在没有 -config、也没有对应 flag / 环境变量时才用到。
@@ -78,6 +80,7 @@ func main() {
 
 		// 与 Java 同源的配置：-config 可重复给出（先 application.yml 再 secret.yml，后者覆盖前者）
 		home    = flag.String("home", os.Getenv("QTOOLS_HOME"), "qtools.home (overrides the yml value; expands ${qtools.home:...})")
+		webDir  = flag.String("web-dir", envOr("MEDIA_WEB_DIR", ""), "serve the web UI from this directory instead of the embedded dist (empty = embedded)")
 		configs configList
 	)
 	for _, p := range strings.Split(os.Getenv("MEDIA_CONFIG"), ",") {
@@ -230,9 +233,22 @@ func main() {
 		handler = httpapi.New(st, verifier, log, *jwtDays, scan)
 	}
 
+	// 前端（phase 5）：默认用打进 exe 的 dist；-web-dir 指向磁盘目录则不重编也能改前端。
+	// dist 没同步进来时只提供 API（8091 常用于接口对照），不阻止启动。
+	staticUI, err := web.New(*webDir, log)
+	switch {
+	case errors.Is(err, web.ErrNoDist):
+		log.Warn("web ui 未启用：dist 没同步进来", "hint", "node QTools/media-server/scripts/sync-web.mjs")
+	case err != nil:
+		log.Error("load web ui failed", "err", err)
+		os.Exit(1)
+	default:
+		log.Info("web ui", "files", staticUI.Count(), "source", staticUI.Source())
+	}
+
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           handler,
+		Handler:           web.Front(handler, staticUI),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
