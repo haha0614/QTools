@@ -6,91 +6,25 @@
 #   - Spring 按 key 逐条覆盖 jar 内 application.yml，只需写要改的键
 #   - 启动脚本同时传 --spring.config.additional-location=file:<根>/config/
 #
-# 换机器时**必须改**的（其余可沿用默认）：
-#   1) media.rootPath / media.trashPath  —— 媒体库在哪
-#   2) media.scanArgs / media.thumbArgs 里的 --root=  —— 与上面保持一致
-#      ⚠ 路径含空格时必须用双引号裹住，例如 --root="D:/Audio and Video/yellow"
-#        （后端按引号切分；不加引号会被切成三段，报「--root 不是已存在的目录」）
-#   3) tools/ 目录若不在仓库根下，改 nodePath / mysqlClient / ffmpeg
-#   4) qtools.home 指向仓库根（宿主机绝对路径）
-#
-# 校验：node scripts/doctor.mjs 的 config 项会检查键是否齐全、路径是否存在、
-#       有没有残留旧机器路径（E:/111）或旧源站域名
-#
-# Go 媒体站（tools/media-server.exe）额外说明（2026-12-04，HANDOFF §37.46）：
-#   - 它**没有**内置的本机路径与库口令：rootPath / thumbsPath 缺了会直接退出并提示；
-#     其余工具路径（node / ffmpeg / ffprobe / mysql / scanScript / scanOutPath）按 qtools.home 推导。
-#   - 库口令读 secret.yml 的 spring.datasource.druid.master.password（或环境变量
-#     SPRING_DATASOURCE_DRUID_MASTER_PASSWORD），也可用 -dsn / MEDIA_DSN 给完整 DSN 覆盖。
-#   - 启动日志里有一行 media config（root / thumbs / scanArgs / ffmpeg），排障先看它。
+# 2026-12-09：Java 媒体模块（qtools-media）与 Go tools/media-server 都已删除。媒体站是独立仓
+#   QMedia（Go + SQLite，自己监听 8094，配置在 QMedia/config/qmedia.yml）。本文件只剩下面这些：
+#   1) qtools.home —— 仓库根（宿主机绝对路径），其余绝对路径都由它推导
+#   2) media.ffmpeg —— 字幕转写抽音轨用的 ffmpeg（tools/ 不在仓库根下时改这里）
+#   3) media.subtitle.* —— 视频双语字幕；translate.apiKey 留空则翻译步骤失败
+#   校验：node scripts/doctor.mjs 的 config 项会检查键是否齐全、有没有残留旧机器路径（E:/111）或旧源站域名
 # ============================================================
 qtools:
   home: D:/project/QTools-All
   profile: 'D:/project/QTools-All/uploadPath'
   media:
-    # ---- 媒体库（唯一必须按机器改的一组）----
-    rootPath: 'D:/Audio and Video/yellow'
-    trashPath: 'D:/Audio and Video/yellow/_媒体站/trash'
-    # ---- 随仓库走的工具（仓库在别处时一并改）----
-    thumbsPath: 'D:/project/QTools-All/data/media/thumbs'
+    # 只保留 Java 仍读取的三处：ffmpeg、llm.transcribe.whisperPath、subtitle.*
+    # （rootPath / trashPath / thumbsPath / maxFrame / mysqlClient / nodePath / scan* / thumb* /
+    #   tagNormalize* / scan.coverSuffixes / llm 简介与画面理解 / transcode / watch 已于 2026-12-09 删除）
     ffmpeg: 'D:/project/QTools-All/data/media/runtime/ffmpeg.exe'
-    # 实时取帧（/api/media/frame/{id}）的并发上限；缺省 4，与 Java MediaProperties.maxFrame 一致
-    maxFrame: 4
-    mysqlClient: 'D:/project/QTools-All/tools/mysql/bin/mysql.exe'
-    nodePath: 'D:/project/QTools-All/tools/node/node.exe'
-    # ---- 扫描 / 缩略图：参数串里的 --root= 必须与 rootPath 一致且加引号 ----
-    scanScript: 'D:/project/QTools-All/QTools/doc/media-import/scan-media.js'
-    scanOutPath: 'D:/project/QTools-All/uploadPath/media-scan'
-    scanArgs: '--root="D:/Audio and Video/yellow" --port=3307 --album-mode=prefix --assign-by=rule --secret=D:/project/QTools-All/QTools/qtools-admin/src/main/resources/secret.yml'
-    # ---- Go 媒体站（tools/media-server.exe）的 SQLite 镜像；Java 不读这两项 ----
-    #   sqlitePath  镜像文件；不配 = 缩略图目录旁的 catalog.sqlite
-    #   sqliteMode  off（默认，不碰镜像）| shadow（目录读请求在 MySQL 与 SQLite 各跑一遍并比对，
-    #               对外应答仍来自 MySQL）| read（目录读改由镜像提供，账号 / 收藏 / 最近仍走 MySQL；
-    #               见合同 §7.17）
-    #   sqliteSyncSeconds  read 模式的同步节奏（默认 5）：Go 目录写落 MySQL 后立刻刷新受影响表，
-    #               后台按这个间隔 CHECKSUM TABLE 轮询 20 张表，兜住 Java / 脚本的写入
-    #   一次性：media-server -sqlite-import（导入）/ -sqlite-verify（导入并逐行校验）
-    sqlitePath: 'D:/project/QTools-All/data/media/catalog.sqlite'
-    sqliteMode: 'off'
-    sqliteSyncSeconds: 5
-    thumbScript: 'D:/project/QTools-All/QTools/doc/media-import/build-thumbs.js'
-    thumbArgs: '--root="D:/Audio and Video/yellow" --thumbs="D:/project/QTools-All/data/media/thumbs" --port=3307 --secret=D:/project/QTools-All/QTools/qtools-admin/src/main/resources/secret.yml'
-    tagNormalizeScript: 'D:/project/QTools-All/QTools/doc/media-import/normalize-tags.js'
-    tagNormalizeArgs: '--port=3307 --secret=D:/project/QTools-All/QTools/qtools-admin/src/main/resources/secret.yml'
-    # 自带封面：同目录「视频名-封面.jpg」不入相册，只当视频海报来源
-    scan:
-      coverSuffixes:
-        - '-封面'
-        - '-cover'
-        - '_cover'
-        - '_封面'
-    # ---- 本地模型（Ollama，127.0.0.1:11434）；关掉 enabled 时前端回退模板 ----
     llm:
-      enabled: true
-      provider: ollama
-      baseUrl: 'http://127.0.0.1:11434/api/generate'
-      model: 'qwen2.5:3b'
-      apiKey: ''
-      timeoutMs: 60000
-      subtitle:
-        headChars: 1200
-        tailChars: 200
-      vision:
-        enabled: true
-        model: 'qwen2.5vl:3b'
-        frames: 5
-        width: 512
-        timeoutMs: 60000
       transcribe:
-        enabled: true
+        # whisper-cli 显式路径；留空 = 按 <home>/tools/whisper/ 下的可执行文件找
         whisperPath: ''
-        model: 'ggml-small.bin'
-        timeoutMs: 120000
-        language: auto
-        fallbackLanguage: ja
-        threads: 8
-        headSeconds: 300
-        tailSeconds: 60
     # ---- 视频双语字幕（VTT）：抽音轨 → whisper → 批量翻译 → 写 VTT ----
     # 文件落在 <qtools.home>/data/subtitles/{postId}/{seg}.vtt
     # 需要 translate.apiKey（OpenAI 兼容端点，如 DeepSeek），留空则翻译步骤失败并落 err

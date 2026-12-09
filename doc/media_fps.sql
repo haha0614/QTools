@@ -17,10 +17,9 @@
 --     不吸帧、不显示帧号，行为与 P5.15 完全一致 —— 所以本列可以慢慢补。
 --
 -- 回填（不在本文件里做，SQL 调不了 ffprobe）：
---   node doc/media-import/enrich-meta.js --root=<媒体根> --port=3307 \
---        --ffprobe=<ffprobe> --mysql=<mysql> --secret=<secret.yml>
---   enrich-meta.js 的待补集合已包含 fps IS NULL；补齐后重跑只计 skip（幂等）。
---   176 条实测约 3~5 分钟（每条一次 ffprobe 冷启动）。
+--   历史上的做法是 node doc/media-import/enrich-meta.js；该脚本已于 2026-12-09 随 Java 媒体模块下线。
+--   现在媒体站是 QMedia（Go + SQLite），ffprobe 探测在 internal/mediajob/probe.go 里原生做，
+--   对应接口 POST /api/media/admin/scan {mode:'enrich'}；MySQL 的 media_video 只是历史数据，不再回填。
 --
 -- 幂等：MySQL 8.0 不支持 ADD COLUMN IF NOT EXISTS（MariaDB 才有），
 --       这里沿用 media_missing.sql 的 information_schema + PREPARE 写法：

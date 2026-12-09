@@ -301,15 +301,15 @@ curl http://localhost:8080/captchaImage
 | 站点名 / 标语 / 版权 | 前台 `QTools-C` 的 `src/utils/constants.js`（`APP_INFO`） | 要（前台） |
 | 管理端标题 / 页脚 | `QTools-M` 的 `.env.*`（`VITE_APP_TITLE`）与 `src/settings.js`（`footerContent`） | 要（管理端） |
 | 工具卡片 | 库表 `tool_info`（管理端「工具维护」增删改）；兜底数据在 `QTools-C/src/views/Home.vue` 的 `FALLBACK_TOOLS` | 改库不要，改兜底要 |
-| 媒体内容 | 媒体根目录 + `doc/media-import/scan-media.js`（扫盘建库）+ `doc/media-import/build-thumbs.js`（缩略图） | 不要 |
+| 媒体内容 | **不在本仓库**：媒体站是独立仓 QMedia（Go + SQLite，8094），本仓库只留 `doc/media-import/classify-photos.js` 供它做图片分级 | 不要 |
 | 私密值 / 部署根路径 | `secret.yml`（模板 `secret.yml.example`）、`-Dqtools.home` | 不要（重启生效） |
 
 两个最容易踩的坑：
 
-- 媒体内容用 `doc/media-import/scan-media.js`（扫盘 → 建库）与 `build-thumbs.js`（按库内记录出缩略图）两条命令，前者 `--truncate` 必须同时给 `--yes`，管理端「重建索引」会自动过滤掉 `--truncate`。
+- 媒体站（扫盘、缩略图、分级、回收站）是独立仓 QMedia，不在本仓库；这里只剩 `doc/media-import/classify-photos.js` 一个脚本，由 QMedia 的图片分级接口调起。
 - 改完工具列表记得同步 `FALLBACK_TOOLS`，否则后端不可用时首页会显示**旧的**工具卡片。
 
-字段级改造清单、媒体目录约定与两条导入命令、`qtools.media.*` 配置项对照表、`/api/media/admin/config` 自检、分步迁移 checklist，见 **[自定义与迁移指南](doc/自定义与迁移指南.md)**。
+字段级改造清单、品牌 / 工具 / 账号 / 部署改法与分步迁移 checklist，见 **[自定义与迁移指南](doc/自定义与迁移指南.md)**（媒体相关内容已迁到 QMedia，指南第 4 节只留对照表）。
 
 ## 二次开发改动清单（相对若依）
 
