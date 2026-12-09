@@ -2,8 +2,8 @@ package com.qtools.tool.web.subtitle;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
-import com.qtools.media.support.MediaTranscribeMaterial;
-import com.qtools.media.support.SubtitleParser;
+import com.qtools.tool.web.subtitle.support.MediaTranscribeMaterial;
+import com.qtools.tool.web.subtitle.support.SubtitleParser;
 import com.qtools.tool.mapper.ToolWebPostMapper;
 import com.qtools.tool.mapper.ToolWebSubtitleMapper;
 import java.io.IOException;

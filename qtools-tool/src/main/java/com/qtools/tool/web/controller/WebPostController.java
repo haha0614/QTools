@@ -194,8 +194,8 @@ public class WebPostController
             }
         }
         row.put("videos", videos);
-        // 「保存到视频站」的作业状态与作品：收藏和手动保存共用同一条导入流程，
-        // 进度直接读 tool_web_download，作品读 media_work（流地址是 /api/media/file 的 Range 206）。
+        // 「保存到视频站」已下线：自动入库链随媒体站一起删除，这里只剩 tool_web_download 里
+        // 历史记录的状态（mediaState / mediaPercent），mediaWork 恒为 null。
         row.putAll(webAutoImportService.describe(id));
         // 播放器尺寸兜底：库里没有 ffprobe 比例时，用图集第一张的比例
         Object sourceId = row.get("sourceId");

@@ -60,12 +60,6 @@
             <artifactId>qtools-tool</artifactId>
         </dependency>
 
-        <!-- 媒体站模块-->
-        <dependency>
-            <groupId>com.qtools</groupId>
-            <artifactId>qtools-media</artifactId>
-        </dependency>
-
         <!-- 用户端账号模块（/api/app/**，独立 JWT）-->
         <dependency>
             <groupId>com.qtools</groupId>

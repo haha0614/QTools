@@ -122,10 +122,11 @@ public class WebUserItemController
         if (on > 0)
         {
             toolWebPostMapper.addUserItem(owner, postId, KIND_FAV);
-            // 收藏即入队「保存到视频站」：全段视频 + 正文图文 + 标签，由后台泵串行执行（媒体站按作品展示）
-            Long recordId = webAutoImportService.enqueue(postId);
-            out.put("record", recordId);
-            out.put("mediaState", "queued");
+            // 收藏本身只记 tool_web_post_user_item：自动入库链已随媒体站一起删除（媒体站由 QMedia 提供），
+            // 这里保留 record（该帖最近一条下载/入库记录的 id，可能为 null）与 mediaState 两个字段，
+            // 免得上层按老结构解析时拿不到键。
+            out.put("record", webAutoImportService.enqueue(postId));
+            out.put("mediaState", "none");
         }
         else
         {

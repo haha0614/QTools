@@ -38,7 +38,7 @@ public class ApiPrefixConfig implements WebMvcConfigurer
     private static final String API_PREFIX = "/api";
 
     /** 自研业务模块的根包：这些包下的 controller 自动获得 /api 前缀 */
-    private static final String[] API_MODULE_PACKAGES = { "com.qtools.tool", "com.qtools.media", "com.qtools.app",
+    private static final String[] API_MODULE_PACKAGES = { "com.qtools.tool", "com.qtools.app",
             "com.qtools.shortlink" };
 
     @Override
