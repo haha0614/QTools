@@ -301,12 +301,12 @@ curl http://localhost:8080/captchaImage
 | 站点名 / 标语 / 版权 | 前台 `QTools-C` 的 `src/utils/constants.js`（`APP_INFO`） | 要（前台） |
 | 管理端标题 / 页脚 | `QTools-M` 的 `.env.*`（`VITE_APP_TITLE`）与 `src/settings.js`（`footerContent`） | 要（管理端） |
 | 工具卡片 | 库表 `tool_info`（管理端「工具维护」增删改）；兜底数据在 `QTools-C/src/views/Home.vue` 的 `FALLBACK_TOOLS` | 改库不要，改兜底要 |
-| 媒体内容 | **不在本仓库**：媒体站是独立仓 QMedia（Go + SQLite，8094），本仓库只留 `doc/media-import/classify-photos.js` 供它做图片分级 | 不要 |
+| 媒体内容 | **不在本仓库**：媒体站是独立仓 QMedia（Go + SQLite，8094），连分级脚本都已内嵌进 `qmedia.exe` | 不要 |
 | 私密值 / 部署根路径 | `secret.yml`（模板 `secret.yml.example`）、`-Dqtools.home` | 不要（重启生效） |
 
 两个最容易踩的坑：
 
-- 媒体站（扫盘、缩略图、分级、回收站）是独立仓 QMedia，不在本仓库；这里只剩 `doc/media-import/classify-photos.js` 一个脚本，由 QMedia 的图片分级接口调起。
+- 媒体站（扫盘、缩略图、分级、回收站）整体是独立仓 QMedia，本仓库不含任何媒体代码或脚本；`doc/media-import/` 已于 2026-12-09 删除。
 - 改完工具列表记得同步 `FALLBACK_TOOLS`，否则后端不可用时首页会显示**旧的**工具卡片。
 
 字段级改造清单、品牌 / 工具 / 账号 / 部署改法与分步迁移 checklist，见 **[自定义与迁移指南](doc/自定义与迁移指南.md)**（媒体相关内容已迁到 QMedia，指南第 4 节只留对照表）。
