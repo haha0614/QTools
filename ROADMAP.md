@@ -1,6 +1,8 @@
 # QTools 路线图与落地方案（v2）
 
-> 版本 v2 ｜ 2026-10-21 修订 ｜ 适用仓库：**QTools**（后端）、**QTools-C**（前台/媒体站静态页）、**QTools-M**（管理端）＋ `E:\111` 便携包
+> 版本 v2 ｜ 2026-10-21 修订 ｜ 适用仓库：**QTools**（后端）、**QTools-C**（前台）、**QTools-M**（管理端）＋ `E:\111` 便携包
+>
+> **⚠ 2026-12-09 起本文的媒体部分已作废**：Java `qtools-media` 模块、QTools-C 的 `public/media/` 静态站、QTools-M 的 53 个媒体页与 `media_*` 迁移全部删除；媒体站改为独立仓 **QMedia**（Go 单 exe + SQLite，8094）。本文保留为当时的进度快照，媒体章节以 `QMedia/README.md` 与 `QTools-C/doc/媒体库v2-合同.md` 为准。
 > 目标域：`qtools.vip`（`pom.xml` 与 `application.yml` 已预留）
 > 一句话：v1 计划里的"短链/商城"**一行代码都没开始**，实际优先完成了**媒体站 + 便携化落地**；本文不追认 v1 的时间表，按真实进度重排优先级。
 
