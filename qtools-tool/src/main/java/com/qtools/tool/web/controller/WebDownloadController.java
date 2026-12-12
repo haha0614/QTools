@@ -431,6 +431,10 @@ public class WebDownloadController
         catch (IOException e)
         {
             log.warn("打包下载中断 postId={} err={}", postId, e.toString());
+            // 客户端断开后 response 上还挂着 application/zip：容器做错误分发时会把
+            // 错误 Map 按 zip 序列化，抛 HttpMessageNotWritableException（日志里一条 ERROR）。
+            // 这里先把头清掉，错误分发就会走正常的 JSON。
+            clearIfUncommitted(response);
         }
         catch (RuntimeException e)
         {
@@ -451,7 +455,7 @@ public class WebDownloadController
         }
     }
 
-    /** 异步线程里改状态码：响应已提交就只能记日志 */
+    /** 异步线程里改状态码：先清掉可能已设的 Content-Type/头，再交给容器出错误页 */
     private void fail(jakarta.servlet.http.HttpServletResponse response, int status)
     {
         if (response.isCommitted())
@@ -460,12 +464,33 @@ public class WebDownloadController
         }
         try
         {
-            response.resetBuffer();
+            response.reset();
             response.sendError(status);
         }
         catch (IOException e)
         {
             log.warn("回写状态码 {} 失败 err={}", status, e.toString());
+        }
+        catch (IllegalStateException e)
+        {
+            log.warn("回写状态码 {} 失败（async 已结束）err={}", status, e.toString());
+        }
+    }
+
+    /** 响应未提交时把头和缓冲清干净（已提交就只能记日志，容器自己回收） */
+    private void clearIfUncommitted(jakarta.servlet.http.HttpServletResponse response)
+    {
+        if (response.isCommitted())
+        {
+            return;
+        }
+        try
+        {
+            response.reset();
+        }
+        catch (IllegalStateException ignored)
+        {
+            // 已被容器接管
         }
     }
 

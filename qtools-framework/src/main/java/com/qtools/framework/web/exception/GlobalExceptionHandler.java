@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.util.Map;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageNotWritableException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.BindException;
@@ -135,6 +137,26 @@ public class GlobalExceptionHandler
     public void handleAsyncRequestNotUsable(AsyncRequestNotUsableException e, HttpServletRequest request)
     {
         log.debug("客户端已断开，忽略响应写入失败：{}（{}）", request.getRequestURI(), rootCauseMessage(e));
+    }
+
+    /**
+     * 响应体写不出去（No converter for [...] with preset Content-Type 'application/zip'）。
+     *
+     * <p>下载类接口把 {@code Content-Type} 钉成二进制后，一旦客户端中途断开，容器会补一次
+     * 错误分发；此时 Spring 拿错误 Map 按 {@code application/zip} 序列化必然失败，抛这个异常。
+     * 响应已提交、连接也断了，写不出任何东西，属正常情况——不要再按「未知异常」打 ERROR 堆栈
+     * 刷满日志（一次断开一条）。响应尚未提交就说明是真写不出去，仍按 ERROR 记。</p>
+     */
+    @ExceptionHandler(HttpMessageNotWritableException.class)
+    public void handleMessageNotWritable(HttpMessageNotWritableException e, HttpServletRequest request,
+            HttpServletResponse response)
+    {
+        if (response.isCommitted())
+        {
+            log.warn("响应已提交，错误体无法写出（客户端多半已断开）：{} {}", request.getMethod(), request.getRequestURI());
+            return;
+        }
+        log.error("响应体写出失败：{}", request.getRequestURI(), e);
     }
 
     /**
