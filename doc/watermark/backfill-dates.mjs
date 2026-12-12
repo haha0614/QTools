@@ -91,12 +91,23 @@ async function fetchHtml(url, depth = 0) {
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location') || '';
         if (/mrds66\.com|\.(jpe?g|png|gif|webp)$/i.test(loc)) return { dead: true, status: r.status };
-        if (loc && depth < 2) return fetchHtml(new URL(loc, url).toString(), depth + 1);
+        if (loc && depth < 2) {
+          // 301 是域名轮换：别直接用 Location 的 path（源站偶尔把路径改短/改写），
+          // 只换主机、保留原路径，免得跟到别的帖子或空页
+          const to = new URL(loc, url);
+          const from = new URL(url);
+          const next = to.host === from.host ? to.toString() : to.origin + from.pathname + from.search;
+          return fetchHtml(next, depth + 1);
+        }
         return { dead: true, status: r.status };
       }
       if (r.status === 404) return { dead: true, status: 404 };
       if (!r.ok) { last = 'HTTP ' + r.status; await sleep(300 * (i + 1)); continue; }
-      return { html: await r.text(), status: r.status };
+      const html = await r.text();
+      // 镜像主机会把已删的帖子渲染成 WordPress 的 <title>Error</title> 空壳页（200 + 约 1.2KB），
+      // 这种也算死链，否则每轮都白抓一次
+      if (html.length < 4000 && /<title>\s*Error\s*<\/title>/i.test(html)) return { dead: true, status: r.status };
+      return { html, status: r.status };
     } catch (e) { last = e.message; await sleep(300 * (i + 1)); }
   }
   return { error: last || 'retries exhausted' };
