@@ -139,6 +139,7 @@ public class WebPostController
         for (Map<String, Object> row : rows)
         {
             row.put("tags", splitTags(row.get("tags")));
+            row.put("cover", versionedCover(row.get("cover")));
         }
         out.put("rows", rows);
         out.put("total", toolWebPostMapper.countPage(source, qLike, ftQuery, ftOr, likeTokens, cleanCat, cleanTag,
@@ -155,6 +156,30 @@ public class WebPostController
         return System.getProperty("qtools.home", "E:/111/project/QTools");
     }
 
+    /**
+     * 封面 URL 带上文件版本（{@code ?v=<mtime 秒>}），让「重抓/修复了封面」立刻可见
+     *
+     * <p>nginx 对 {@code /web/} 是 30 天强缓存，文件名又永远叫 cover.jpg；不带版本的话，
+     * 浏览器会一直用旧字节（旧字节哪怕不是图片、前端解码失败也只清显示，不会回源重取）。
+     * 文件改过后 mtime 变、URL 随之变，等于自动 content-hash；文件没动还是原来的 URL，缓存照吃。</p>
+     */
+    private String versionedCover(Object cover)
+    {
+        if (cover == null)
+        {
+            return null;
+        }
+        String url = String.valueOf(cover);
+        if (!url.startsWith("/web/") || url.indexOf('?') >= 0 || url.contains(".."))
+        {
+            return url;
+        }
+        java.io.File file = java.nio.file.Paths
+                .get(home(), "data", "media", "web", url.substring("/web/".length())).toFile();
+        long mtime = file.isFile() ? file.lastModified() : 0L;
+        return mtime > 0L ? url + "?v=" + (mtime / 1000L) : url;
+    }
+
     /** 详情：{@code GET /api/tool/web/post/{id}}（id = 本站主键，不是源站 id） */
     @GetMapping("/post/{id}")
     public Map<String, Object> post(@PathVariable("id") Long id)
@@ -165,6 +190,7 @@ public class WebPostController
             return Map.of("id", id, "error", "条目不存在");
         }
         row.put("tags", splitTags(row.get("tags")));
+        row.put("cover", versionedCover(row.get("cover")));
         // content 存的是 JSON 字符串：直接回给前端让 Vant/Vue 自己解析，避免后端再序列化一次
         row.put("blocks", parseBlocks(row.get("content")));
         row.remove("content");
