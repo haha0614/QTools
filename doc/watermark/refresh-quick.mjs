@@ -3,7 +3,8 @@ import fs from 'node:fs';
 
 // 快刷：页面刷新时用，约 20 秒。只碰最新那一层：
 //   归档页第 1 页（全量历史的最新层） + 每日大赛分类第 1 页（当天新帖与置顶） + 最新 3 条补详情
-// 完整轮次（21 个分类 + 详情 6 条）交给 refresh-latest.mjs，每 20 分钟一次。
+// 完整轮次（归档 2 页 + 21 个分类首页 + 精选）交给 refresh-latest.mjs，每 30 分钟一次；
+// 新帖的分钟级发现由 sidecar 的 RSS 增量探测负责（RSS_POLL_MINUTES，默认 2 分钟）。
 const NODE = process.execPath;
 const DIR = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const LOG = process.env.QTOOLS_LOG || DIR + '../../../data/logs/refresh-latest.log';

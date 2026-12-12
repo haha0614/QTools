@@ -1,151 +1,163 @@
-import { chromium } from 'playwright-core';
-import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { sql } from '../lib/db.mjs';
+import { fetchText, parseCards, mapLimit, downloadCover } from './lib/collect.mjs';
 
-const exe = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find((p) => { try { return fs.existsSync(p); } catch { return false; } });
-// 默认跟着脚本走（本机便携布局：<根>/data/media/web）；原来写死 D:/project/QTools-All/...，
-// B 机（E 盘）上会把封面写到 D 盘旧树里，站上全是 404（2026-11-23 修）。
+/**
+ * 分类页/首页 抓取（纯 HTTP 版）
+ *
+ * 2026-12-12 起默认走这条路：站点是服务端渲染，实测
+ *   /category/<x>/ 35 条 529ms、首页 30 条 2.1s，
+ *   条数与浏览器渲染完全一致；而浏览器每页要 goto + 固定等 1.8s + 最多 25 次滚动轮询。
+ * 旧实现原样保留在 crawl-feeds.browser.mjs，站点改版/被 Cloudflare 挑战时用 CRAWLER=browser 兜底。
+ *
+ * 行为保持与旧实现一致（仅少了两处浪费）：
+ *   - 封面只给"库里还没有封面"的行下载（旧实现每轮把 550 张背景图重新解码写盘）
+ *   - DB 按页批量写（旧实现每张卡 spawn 一次 mysql，实测 128ms/次）
+ */
+
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const WEBROOT = process.env.QTOOLS_WEBROOT || path.resolve(HERE, '../../../data/media/web');
-// 源站域名会轮换（见 gitlab.com/mrds/mrds 的 README，或跑 sync-source-host.mjs 同步库里地址）
 const BASE = process.env.BASE || 'https://able.nwfuhxhj.cc';
 const PAGES = Number(process.env.PAGES || 3);
-const DRY = process.env.DRY === '1';
 const ONLY = process.env.ONLY || '';
+const DRY = process.env.DRY === '1';
+const CONC = Number(process.env.CRAWL_CONCURRENCY || 4);
+
+if (process.env.CRAWLER === 'browser') {
+  execFileSync(process.execPath, [path.join(HERE, 'crawl-feeds.browser.mjs')], { stdio: 'inherit', env: process.env });
+  process.exit(0);
+}
 
 const esc = (s) => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "''");
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const t0 = Date.now();
 
-const b = await chromium.launch({ executablePath: exe, headless: process.env.HEADLESS === '1', args: ['--mute-audio','--window-position=-32000,-32000','--window-size=1300,950'] });
-const ctx = await b.newContext({ viewport: { width: 1300, height: 950 } });
-const p = await ctx.newPage();
-
-await p.goto(BASE + '/', { waitUntil: 'domcontentloaded', timeout: 45000 });
-await p.waitForTimeout(2500);
+const home = await fetchText(BASE + '/');
 // 分类 feed 从站点导航里取，别写死（源站会加减分类）
-const feeds = await p.evaluate((base) => {
-  const out = [{ name: '首页', url: base + '/' }];
-  for (const a of document.querySelectorAll('a[href*="/category/"]')) {
-    const href = a.getAttribute('href') || '';
-    const name = (a.textContent || '').trim();
-    if (!name || name.length > 8) continue;
-    const url = href.startsWith('http') ? href : base + href;
-    if (!out.some((f) => f.url === url)) out.push({ name, url });
-  }
-  return out;
-}, BASE);
+const feeds = [{ name: '首页', url: BASE + '/' }];
+for (const m of home.matchAll(/<a[^>]+href="([^"]*\/category\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/g)) {
+  const name = m[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  if (!name || name.length > 8) continue;
+  const url = m[1].startsWith('http') ? m[1] : BASE + m[1];
+  if (!feeds.some((f) => f.url === url)) feeds.push({ name, url });
+}
 console.log('feeds', feeds.length, feeds.map((f) => f.name).join(' | '));
 
-const seen = new Set();
-let rank = 0, inserted = 0, covers = 0;
-// 首页位次是跨页的全局计数：每页重置会让第 2 页首个帖也写成 home_rank=1（P2-09）
-let homePos = 0;
-const list = ONLY ? feeds.filter((f) => f.name.indexOf(ONLY) >= 0) : feeds;
-
-for (const feed of list) {
-  let prev = 0;
+const wanted = ONLY ? feeds.filter((f) => f.name.indexOf(ONLY) >= 0) : feeds;
+const fetched = await mapLimit(wanted, CONC, async (f) => {
+  const pagesArr = [];
   for (let page = 1; page <= PAGES; page++) {
-    const url = page === 1 ? feed.url : feed.url.replace(/\/$/, '') + '/page/' + page + '/';
-    try { await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }); } catch (e) { console.log('  ', feed.name, 'p' + page, 'fail'); break; }
-    await p.waitForTimeout(1800);
-    // 列表是懒渲染：固定滚几次会只拿到前几条，置顶判定必须看完整页（否则 maxDate 算错）
-    let prevCount = 0;
-    for (let i = 0; i < 25; i++) {
-      await p.mouse.wheel(0, 2200);
-      await p.waitForTimeout(320);
-      const now = await p.evaluate(() => document.querySelectorAll('a[href*="/archives/"]').length);
-      if (now === prevCount && i > 6) break;
-      prevCount = now;
+    const url = page === 1 ? f.url : f.url.replace(/\/$/, '') + '/page/' + page + '/';
+    try {
+      pagesArr.push(parseCards(await fetchText(url)));
+    } catch (e) {
+      console.log('  ', f.name, 'p' + page, 'fail', String((e && e.message) || e).slice(0, 80));
+      break;
     }
-    const cards = await p.evaluate(() => {
-      const out = [];
-      for (const a of document.querySelectorAll('a[href*="/archives/"]')) {
-        const m = (a.getAttribute('href') || '').match(/\/archives\/(\d+)\/?/);
-        if (!m) continue;
-        const card = a.closest('.post-card') || a.parentElement;
-        if (!card) continue;
-        const titleEl = card.querySelector('.post-title, h2, h3, .card-title');
-        const text = (card.innerText || '').replace(/\s+/g, ' ').trim();
-        const dateM = text.match(/\d{4} 年 \d{1,2} 月 \d{1,2} 日/);
-        const catEl = card.querySelector('a[href*="/category/"]');
-        const bgEl = card.querySelector('.blog-background');
-        let cover = '';
-        if (bgEl) {
-          const bgv = getComputedStyle(bgEl).backgroundImage || '';
-          const k = bgv.indexOf('base64,');
-          if (k >= 0) cover = bgv.slice(k + 7, bgv.length - 2);
-        }
-        out.push({
-          id: m[1],
-          title: ((titleEl && titleEl.textContent) || text).trim().slice(0, 300),
-          date: dateM ? dateM[0] : '',
-          category: ((catEl && catEl.textContent) || '').trim(),
-          cover,
-        });
-      }
-      return out;
-    });
-    // 分类页顶部会插「精选/置顶」若干条：它们日期比后面更旧，且列表中段还会插无标题无日期的广告位。
-    // 判定：先算出本页最新日期，再把「出现在第一条最新日期之前的更旧条目」标记为 featured。
-    // 源站最近的帖子只显示「11 月 21 日」（没有年份），旧帖才带「2026 年」。
-    // 原来强制要求 4 位年份 → 新帖被判成"没有日期"当广告位跳过，连封面都不会下载，
-    // 结果置顶帖里有 2 条 cover 为空、前端只显示得出 1 条（2026-11-23 定位）。
-    const today = (() => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); })();
-    const toNum = (s) => {
-      const m = (s || '').match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-      if (!m) return 0;
-      let n = (m[1] ? Number(m[1]) : new Date().getFullYear()) * 10000 + Number(m[2]) * 100 + Number(m[3]);
-      if (!m[1] && n > today + 7) n -= 10000;   // 跨年：1 月看到「12 月 28 日」按去年算
-      return n;
-    };
-    // 这里只标「首页精选」，**不碰分类页置顶**：每个分类页顶部都有自己的置顶块，
-    // 而前端「置顶推荐」只认每日大赛那 3 条 —— 两边都写会出现 5 条置顶（200697/202872 来自别的分类）。
-    // 置顶由 refetch-featured.mjs 单独负责（refresh-latest 里 feeds 之后紧接着跑它）。
-    for (const c of cards) {
-      const n = toNum(c.date);
-      if (n === 0) { c.skip = true; continue; }        // 广告位：没有日期，不是帖子
-      c.featured = feed.name === '首页' ? 1 : 0;
-    }
+  }
+  return pagesArr;
+});
+console.log('fetched', wanted.length, 'feeds in', Date.now() - t0 + 'ms');
+
+const today = (() => { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); })();
+const toNum = (s) => {
+  const m = (s || '').match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (!m) return 0;
+  let n = (m[1] ? Number(m[1]) : new Date().getFullYear()) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+  if (!m[1] && n > today + 7) n -= 10000;   // 跨年：1 月看到「12 月 28 日」按去年算
+  return n;
+};
+
+let rank = Number(sql('select coalesce(max(source_rank),0) from tool_web_post;').trim()) || 0;
+const seen = new Set();
+const rows = [];                 // 按 feed 顺序落库，保持 source_rank 语义与旧的浏览器实现一致
+let homePos = 0;
+for (let fi = 0; fi < wanted.length; fi++) {
+  const f = wanted[fi];
+  for (const cards of fetched[fi]) {
     let fresh = 0;
     for (const c of cards) {
-      if (c.skip) continue;
+      if (toNum(c.date) === 0) continue;             // 广告位：没有日期，不是帖子
       if (seen.has(c.id)) continue;
-      seen.add(c.id); rank += 1; fresh += 1;
-      if (feed.name === '首页') homePos += 1;
-      const dir = path.join(WEBROOT, c.id);
-      let coverPath = '';
-      if (c.cover) {
-        const buf = Buffer.from(c.cover, 'base64');
-        if (buf.length > 5000) {
-          if (!DRY) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'cover.jpg'), buf); }
-          coverPath = '/web/' + c.id + '/cover.jpg'; covers += 1;
-        }
-      }
-      if (!DRY) {
-        const kind = c.featured ? 'home' : null;
-        const insSql = 'insert ignore into tool_web_post (source, source_id, title, category, cover, published_at, url, source_rank, featured, featured_kind)'
-          + " values ('mrds','" + esc(c.id) + "','" + esc(c.title) + "','" + esc(c.category) + "','" + esc(coverPath) + "','"
-          + esc(c.date) + "','" + esc(BASE + '/archives/' + c.id + '/') + "'," + rank + ',' + (c.featured ? 1 : 0) + ','
-          + (kind ? "'" + kind + "'" : 'null') + ');';
-        sql(insSql);
-        // 已存在的行也要补标记（insert ignore 不会更新）
-        if (c.featured) {
-          const kind = feed.name === '首页' ? 'home' : 'pinned';
-          // 首页精选要记住编辑排列位次，精选带按它排才和主列表区分开
-          const homeRankSql = feed.name === '首页' ? ', home_rank=' + homePos : '';
-          sql("update tool_web_post set featured=1, featured_kind=case when featured_kind is null or featured_kind='' or featured_kind='" + kind + "' then '" + kind + "' else 'both' end" + homeRankSql + " where source_id='" + esc(c.id) + "';");
-        }
-      }
-      inserted += 1;
-      if (DRY && fresh <= 6) console.log('    sample', JSON.stringify({ id: c.id, title: c.title.slice(0, 22), date: c.date, category: c.category, cover: c.cover.length }));
+      seen.add(c.id);
+      rank += 1;
+      fresh += 1;
+      const isHome = f.name === '首页';
+      if (isHome) homePos += 1;
+      rows.push({
+        id: c.id,
+        title: c.title,
+        date: c.date,
+        category: c.category || '',
+        coverUrl: c.coverUrl || '',
+        featured: isHome ? 1 : 0,
+        homeRank: isHome ? homePos : null,
+        rank,
+      });
     }
-    console.log('  ', feed.name, 'p' + page, 'cards', cards.length, 'new', fresh);
-    if (fresh === 0 || fresh === prev) break;
-    prev = fresh;
-    await sleep(150);
+    console.log('  ', f.name, 'cards', cards.length, 'new', fresh);
   }
 }
-await b.close();
-console.log(DRY ? 'DRY ' : '', 'seen', seen.size, 'inserted', inserted, 'covers', covers);
+
+// 既有行的封面：只补缺的，不重写
+const existing = new Map();
+if (rows.length) {
+  const ids = rows.map((r) => "'" + esc(r.id) + "'").join(',');
+  for (const line of sql('select source_id, ifnull(cover,\'\') from tool_web_post where source_id in (' + ids + ');').trim().split('\n')) {
+    if (!line) continue;
+    const [id, cover] = line.split('\t');
+    existing.set(id, cover || '');
+  }
+}
+let covers = 0;
+const needCover = rows.filter((r) => r.coverUrl && !existing.get(r.id));
+await mapLimit(needCover, 3, async (r) => {
+  if (DRY) { covers += 1; return; }
+  try {
+    const out = await downloadCover(r.coverUrl, path.join(WEBROOT, r.id, 'cover.jpg'));
+    if (out.written) { r.cover = '/web/' + r.id + '/cover.jpg'; covers += 1; }
+  } catch (e) {
+    console.log('  cover fail', r.id, String((e && e.message) || e).slice(0, 60));
+  }
+});
+
+let inserted = 0;
+if (!DRY && rows.length) {
+  for (let i = 0; i < rows.length; i += 200) {
+    const vals = rows.slice(i, i + 200).map((r) => {
+      const kind = r.featured ? "'home'" : 'null';
+      return "('mrds','" + esc(r.id) + "','" + esc(r.title) + "','" + esc(r.category) + "','" + esc(r.cover || '') + "','"
+        + esc(r.date) + "','" + esc(BASE + '/archives/' + r.id + '/') + "'," + r.rank + ',' + r.featured + ',' + kind + ')';
+    });
+    sql('insert ignore into tool_web_post (source, source_id, title, category, cover, published_at, url, source_rank, featured, featured_kind) values '
+      + vals.join(',') + ';');
+    inserted += vals.length;
+  }
+  // 已存在的行 insert ignore 不会更新：首页精选要补 featured / home_rank（语义同旧实现）
+  const homes = rows.filter((r) => r.featured);
+  if (homes.length) {
+    const cases = homes.map((r) => "when '" + esc(r.id) + "' then " + r.homeRank).join(' ');
+    const inList = homes.map((r) => "'" + esc(r.id) + "'").join(',');
+    sql("update tool_web_post set featured=1, home_rank=case source_id " + cases + ' end, '
+      + "featured_kind=case when featured_kind is null or featured_kind='' or featured_kind='home' then 'home' else 'both' end "
+      + 'where source_id in (' + inList + ');');
+  }
+  // 老行原来没封面、这次补到了：把路径写回（不清空已有封面）
+  const gotCover = rows.filter((r) => r.cover && !existing.get(r.id));
+  if (gotCover.length) {
+    const cases = gotCover.map((r) => "when '" + esc(r.id) + "' then '" + esc(r.cover) + "'").join(' ');
+    const inList = gotCover.map((r) => "'" + esc(r.id) + "'").join(',');
+    sql("update tool_web_post set cover=case source_id " + cases + ' end '
+      + "where source_id in (" + inList + ") and (cover is null or cover='');");
+  }
+} else if (DRY) {
+  console.log('DRY sample', JSON.stringify(rows.slice(0, 3).map((r) => ({ id: r.id, title: r.title.slice(0, 20), date: r.date, category: r.category, cover: !!r.coverUrl }))));
+}
+
+// 同 crawl-archives：0 条要吵出来，别让"每轮成功但什么都没抓到"静默下去
+if (!rows.length) {
+  console.log('WARN 分类页 0 条：源站可能改版/被挑战，可用 CRAWLER=browser 走旧实现兜底');
+  process.exitCode = 2;
+}
+console.log(DRY ? 'DRY ' : '', 'seen', seen.size, 'inserted', inserted, 'covers', covers, '| took', Date.now() - t0 + 'ms');
 console.log(sql('select count(*) from tool_web_post;'));

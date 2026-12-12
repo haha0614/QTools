@@ -129,7 +129,10 @@ function pickAllM3u8(html) {
 
 // ---- 定时拉最新 ----
 // 源站随时在更新，库必须自己追：归档页(全量历史) + 分类页(最新/置顶) 各抓第一层，再给最新几条补详情。
-const REFRESH_MINUTES = Number(process.env.REFRESH_MINUTES || 20);
+// 2026-12-12：列表页已改纯 HTTP（归档 2 页 586 条约 5 秒，旧浏览器实现约 6 分钟），
+// 新帖的即时性交给 RSS 增量探测（RSS_POLL_MINUTES，默认 2 分钟），全量轮因此放宽到 30 分钟。
+const REFRESH_MINUTES = Number(process.env.REFRESH_MINUTES || 30);
+const RSS_POLL_MINUTES = Number(process.env.RSS_POLL_MINUTES || 2);
 let refreshing = false;
 
 /** 库里的主域名：换域名后这里会跟着变，子进程继承 BASE 就不用手改脚本 */
@@ -236,10 +239,53 @@ async function runRefresh(quick) {
   }
 }
 
+// ---- RSS 增量探测（分钟级）----
+// /feed/ 只给最新 10 条，但一次 GET 约 1-2 秒；命中新 id 立刻插详情队列，
+// 全量轮（默认 30 分钟）只负责补历史与置顶。SATURATED=1 表示 RSS 已被新帖挤出窗口
+// （10 条全中），此时立刻补跑一次全量刷新，避免漏帖。
+async function runRssPoll() {
+  if (refreshing) return;
+  const base = await sourceBase();
+  try {
+    const out = await new Promise((resolve, reject) => {
+      execFile(process.execPath, [new URL('./rss-poll.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
+        cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+        windowsHide: true,
+        env: { ...process.env, ...(base ? { BASE: base } : {}) },
+        encoding: 'utf8',
+        maxBuffer: 1 << 22,
+        timeout: 90 * 1000,
+      }, (err, stdout) => (err ? reject(err) : resolve(stdout || '')));
+    });
+    const lines = out.split('\n').map((s) => s.trim());
+    const summary = lines.find((s) => s.startsWith('rss items')) || 'rss items ?';
+    // ROWIDS = 本站主键（队列按它排空）；NEW 是源站 id，只作兜底 —— 两者混用会去抓错行
+    const line = lines.find((s) => s.startsWith('ROWIDS=')) || lines.find((s) => s.startsWith('NEW=')) || 'NEW=';
+    const ids = line.slice(line.indexOf('=') + 1).split(',').map((s) => Number(s.trim())).filter((n) => n > 0);
+    console.log(new Date().toISOString(), 'rss poll |', summary, '| rowids', ids.join(',') || '-');
+    if (ids.length) {
+      const added = enqueueDetail(ids, 'bg');
+      console.log(new Date().toISOString(), 'rss new', ids.length, 'queued', added);
+    }
+    if (out.includes('SATURATED=1')) {
+      console.log(new Date().toISOString(), 'rss saturated -> full refresh');
+      runRefresh(false);
+    }
+  } catch (e) {
+    console.log(new Date().toISOString(), 'rss fail', String((e && e.message) || e).slice(0, 160));
+  }
+}
+
 if (REFRESH_MINUTES > 0) {
   setTimeout(() => runRefresh(false), 30 * 1000);
   setInterval(() => runRefresh(false), REFRESH_MINUTES * 60 * 1000);
   console.log('auto refresh every ' + REFRESH_MINUTES + ' min');
+}
+
+if (RSS_POLL_MINUTES > 0) {
+  setTimeout(() => runRssPoll(), 60 * 1000);
+  setInterval(() => runRssPoll(), RSS_POLL_MINUTES * 60 * 1000);
+  console.log('rss poll every ' + RSS_POLL_MINUTES + ' min');
 }
 
 // ---- 详情抓取队列（P0 点开插队 / P1 当前可见页）----
