@@ -20,6 +20,23 @@ public interface ToolWebSubtitleMapper
     /** 行不存在才插；已存在时 {@code id = id} 是空更新，不覆盖任何状态 */
     int insertIfAbsent(@Param("postId") Long postId, @Param("seg") int seg);
 
+    /**
+     * 行不存在才插，并把归属键一起写进去（P0-01）
+     *
+     * <p>已存在时同样是 {@code id = id} 空更新，绝不覆盖别人已经占住的 {@code owner_key}；
+     * 写入前的「这条行归谁」判断由 controller 用 {@link #selectOne} 做完。</p>
+     */
+    int insertIfAbsentOwned(@Param("postId") Long postId, @Param("seg") int seg, @Param("ownerKey") String ownerKey);
+
+    /** 认领历史行：本列上线前建的行 {@code owner_key} 为空，由第一个写的人占住；已有归属的行改不动 */
+    int claimOwner(@Param("postId") Long postId, @Param("seg") int seg, @Param("ownerKey") String ownerKey);
+
+    /** 这条帖子有多少条字幕行（0 = 没有可删的东西） */
+    int countByPost(@Param("postId") Long postId);
+
+    /** 这条帖子里属于别人的行数（&gt;0 说明整帖字幕不归调用者，删除要拒） */
+    int countByPostOtherOwner(@Param("postId") Long postId, @Param("ownerKey") String ownerKey);
+
     /** 开跑：status=1 + 进度 + 引擎 + 清掉上一次的 err */
     int markRunning(@Param("postId") Long postId, @Param("seg") int seg, @Param("progress") int progress,
             @Param("engine") String engine);

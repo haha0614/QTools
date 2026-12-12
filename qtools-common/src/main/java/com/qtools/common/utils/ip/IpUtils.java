@@ -361,6 +361,11 @@ public class IpUtils
         {
             return false;
         }
+        // 非法 IP（含伪造的 X-Forwarded-For）直接不匹配，避免下游分段解析抛异常
+        if (!isIP(ip))
+        {
+            return false;
+        }
         String[] ips = filter.split(";");
         for (String iStr : ips)
         {

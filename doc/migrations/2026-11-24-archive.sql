@@ -9,7 +9,9 @@
 --   1) 生成列会拦路：tool_web_post.published_ts 是 STORED 生成列，严格模式下重建表要重算它，
 --      而 published_at 里有 5,731 行是「6 月 7 日」这种**无年份**写法 →
 --      ERROR 1411 (HY000): Incorrect datetime value: '5-25' for function str_to_date。
---      → 先跑 2026-11-25-published-ts-tolerant.sql（把生成列改成缺年份时留 NULL），再跑本文件。
+--      → 先跑 2026-11-23-published-ts-tolerant.sql（把生成列改成缺年份时留 NULL），再跑本文件。
+--      （该文件 2026-12-12 由 11-25 改名为 11-23：按文件名排序必须排在 11-24 之前，
+--        否则「按 README 顺序重放迁移」时本文件先跑，重建副本会撞 1411。文件本身幂等。）
 --   2) INSTANT 一律被拒：本表既有 STORED 生成列、又有全文索引 ft_web_text，
 --      哪怕先把全文索引摘掉，ADD COLUMN 仍报 ERROR 1845 (0A000):
 --      ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE.
@@ -35,7 +37,12 @@ set @s := if(@need, 'create table tool_web_post_swap like tool_web_post', 'selec
 prepare st from @s; execute st; deallocate prepare st;
 
 -- 3) 先在副本上摘掉全文索引：带全文索引灌 58k 行会慢到不可用
-set @s := if(@need, 'alter table tool_web_post_swap drop index ft_web_text', 'select ''skip''');
+--    必须判存在：副本是 create table … like 来的，源表若没有 ft_web_text（例如按旧
+--    docker/init 建的库），无条件 drop 会报 ERROR 1091 直接中断整份迁移。
+set @has_ft := (select count(*) from information_schema.statistics
+                 where table_schema = 'qtools' and table_name = 'tool_web_post_swap'
+                   and index_name = 'ft_web_text');
+set @s := if(@need and @has_ft > 0, 'alter table tool_web_post_swap drop index ft_web_text', 'select ''skip''');
 prepare st from @s; execute st; deallocate prepare st;
 
 -- 4) 八个归档列 + 状态索引
@@ -63,7 +70,11 @@ set @s := if(@need, concat('insert into tool_web_post_swap (', @ins, ') select '
 prepare st from @s; execute st; deallocate prepare st;
 
 -- 6) 副本建全文索引（ngram 必须带）
-set @s := if(@need, 'alter table tool_web_post_swap add fulltext key ft_web_text (title, content_text) with parser ngram', 'select ''skip''');
+--    同样判存在：第 3 步跳过时副本上还留着原索引，无条件 add 会报 ERROR 1061 Duplicate key name
+set @has_ft2 := (select count(*) from information_schema.statistics
+                  where table_schema = 'qtools' and table_name = 'tool_web_post_swap'
+                    and index_name = 'ft_web_text');
+set @s := if(@need and @has_ft2 = 0, 'alter table tool_web_post_swap add fulltext key ft_web_text (title, content_text) with parser ngram', 'select ''skip''');
 prepare st from @s; execute st; deallocate prepare st;
 
 -- 7) 核对：两行数字必须完全一致，再执行第 8 步

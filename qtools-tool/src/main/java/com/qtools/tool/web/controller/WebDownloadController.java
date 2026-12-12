@@ -14,12 +14,17 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -53,8 +58,22 @@ public class WebDownloadController
 
     private static final String WEBROOT = HOME + "/data/media/web";
 
+    /** tool_web_download.state 的合法取值（DDL 注释 + ToolWebPostMapper.xml / WebAutoImportService 里实际在用的） */
+    private static final Set<String> DOWNLOAD_STATES = Set.of(
+            "queued", "running", "preparing", "importing", "ready", "done", "error", "pending_import");
+
     /** 下载 sidecar（ffmpeg 拉 HLS 的活儿都交给它） */
     private static final String SIDECAR = "http://127.0.0.1:8765";
+
+    /** 打包等待用的独立线程池：轮询等 sidecar 落盘不能占用 Tomcat 请求线程 */
+    private static final ExecutorService ZIP_WAIT_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "web-zip-wait");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** 同时在途的打包作业上限：超过直接 503，不让排队无限涨 */
+    private static final Semaphore ZIP_SLOTS = new Semaphore(8);
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
@@ -63,6 +82,10 @@ public class WebDownloadController
 
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
+
+    /** 匿名归属键解析：账号态 u:<userId>，否则退回 X-Ms-Owner 设备键 */
+    @Autowired
+    private com.qtools.tool.web.support.WebOwnerResolver webOwnerResolver;
 
     /** 用户端 token 校验（qtools-common 接口，实现在 qtools-app）；用来判断是不是站长 */
     @Autowired(required = false)
@@ -118,22 +141,38 @@ public class WebDownloadController
         }
     }
 
-    /** 删除下载记录（清理测试/脏数据用）：{@code DELETE /tool/web/download-record/{id}} */
+    /** 删除下载记录：{@code DELETE /tool/web/download-record/{id}}（只能删本设备/本账号那条） */
     @org.springframework.web.bind.annotation.DeleteMapping("/download-record/{id}")
-    public Map<String, Object> deleteRecord(@org.springframework.web.bind.annotation.PathVariable("id") Long id)
+    public Map<String, Object> deleteRecord(@org.springframework.web.bind.annotation.PathVariable("id") Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
-        new org.springframework.jdbc.core.JdbcTemplate(dataSource).update("delete from tool_web_download where id = ?", id);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("ok", true);
+        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        if (ownerKey == null)
+        {
+            out.put("ok", false);
+            out.put("error", "缺少归属标识，无法删除");
+            return out;
+        }
+        int rows = new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+                .update("delete from tool_web_download where id = ? and owner_key = ?", id, ownerKey);
+        out.put("ok", rows > 0);
+        if (rows == 0)
+        {
+            out.put("error", "记录不存在，或不属于当前设备/账号");
+        }
         return out;
     }
 
     /** 记录一条下载：{@code POST /tool/web/download-record}  body: {postId, mode, params} */
     @PostMapping("/download-record")
-    public Map<String, Object> createRecord(@RequestBody Map<String, Object> body)
+    public Map<String, Object> createRecord(@RequestBody Map<String, Object> body,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
         Map<String, Object> out = new LinkedHashMap<>();
-        Long postId = body.get("postId") == null ? null : Long.valueOf(String.valueOf(body.get("postId")));
+        Long postId = toLong(body.get("postId"));
         String mode = body.get("mode") == null ? "local" : String.valueOf(body.get("mode"));
         String params = body.get("params") == null ? null
                 : String.valueOf(body.get("params"));
@@ -146,49 +185,104 @@ public class WebDownloadController
         String kind = body.get("kind") == null ? ("media".equals(mode) ? "video" : "local") : String.valueOf(body.get("kind"));
         toolWebPostMapper.insertDownload(postId, mode, "queued", params, kind);
         long id = toolWebPostMapper.selectLastInsertId();
+        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        if (ownerKey != null)
+        {
+            // 归属键随行落库：匿名前台只能动自己那条（P0-01）
+            new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+                    .update("update tool_web_download set owner_key = ? where id = ?", ownerKey, id);
+        }
         out.put("ok", true);
         out.put("id", id);
         out.put("record", toolWebPostMapper.selectDownload(id));
         return out;
     }
 
-    /** 更新进度 / 结果：{@code POST /tool/web/download-record/{id}} */
+    /** 更新进度 / 结果：{@code POST /tool/web/download-record-update} */
     @PostMapping("/download-record-update")
-    public Map<String, Object> updateRecord(@RequestBody Map<String, Object> body)
+    public Map<String, Object> updateRecord(@RequestBody Map<String, Object> body,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
-        Long id = body.get("id") == null ? null : Long.valueOf(String.valueOf(body.get("id")));
+        Long id = toLong(body.get("id"));
         Map<String, Object> out = new LinkedHashMap<>();
         if (id == null)
         {
             out.put("ok", false);
             return out;
         }
+        Map<String, Object> row = toolWebPostMapper.selectDownload(id);
+        if (row == null)
+        {
+            out.put("ok", false);
+            out.put("error", "记录不存在");
+            return out;
+        }
+        Object rowOwner = row.get("ownerKey");
+        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        // 迁移前的老记录 owner_key 为空，放行以免部署瞬间打断在途下载；新记录一律按归属校验
+        if (rowOwner != null && !String.valueOf(rowOwner).isEmpty()
+                && (ownerKey == null || !ownerKey.equals(String.valueOf(rowOwner))))
+        {
+            out.put("ok", false);
+            out.put("error", "无权更新该记录");
+            return out;
+        }
         String state = body.get("state") == null ? "done" : String.valueOf(body.get("state"));
-        int percent = body.get("percent") == null ? 100 : Integer.parseInt(String.valueOf(body.get("percent")));
-        Long size = body.get("sizeBytes") == null ? null : Long.valueOf(String.valueOf(body.get("sizeBytes")));
+        if (!DOWNLOAD_STATES.contains(state))
+        {
+            out.put("ok", false);
+            out.put("error", "非法 state");
+            return out;
+        }
+        Integer rawPercent = toInt(body.get("percent"));
+        int percent = rawPercent == null ? 100 : Math.min(100, Math.max(0, rawPercent));
+        Long size = toLong(body.get("sizeBytes"));
         String error = body.get("error") == null ? null : String.valueOf(body.get("error"));
+        if (error != null && error.length() > 255)
+        {
+            error = error.substring(0, 255);
+        }
         toolWebPostMapper.updateDownload(id, state, percent, size, error);
         out.put("ok", true);
         out.put("record", toolWebPostMapper.selectDownload(id));
         return out;
     }
 
-    /** 下载记录列表：{@code GET /tool/web/download-records?limit=20} */
+    /** 下载记录列表：{@code GET /tool/web/download-records?limit=20}（只列本设备/本账号的） */
     @GetMapping("/download-records")
-    public Map<String, Object> records(@RequestParam(value = "limit", required = false, defaultValue = "20") int limit)
+    public Map<String, Object> records(@RequestParam(value = "limit", required = false, defaultValue = "20") int limit,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
-        List<Map<String, Object>> rows = toolWebPostMapper.selectDownloads(Math.min(Math.max(limit, 1), 100));
         Map<String, Object> out = new LinkedHashMap<>();
+        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        // 没有归属标识就看不到任何记录：列表里有 params/error，不能全站共看（P0-01 同一条缝）
+        List<Map<String, Object>> rows = ownerKey == null ? List.of()
+                : toolWebPostMapper.selectDownloads(Math.min(Math.max(limit, 1), 100), ownerKey);
         out.put("rows", rows);
         return out;
     }
 
-    /** 单条记录（前端轮询准备进度用）：{@code GET /tool/web/download-record/1} */
+    /** 单条记录（前端轮询准备进度用）：{@code GET /tool/web/download-record/1}（只能看本设备/本账号那条） */
     @GetMapping("/download-record")
-    public Map<String, Object> record(@RequestParam("id") Long id)
+    public ResponseEntity<Map<String, Object>> record(@RequestParam("id") Long id,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
         Map<String, Object> row = toolWebPostMapper.selectDownload(id);
-        return row;
+        if (row == null)
+        {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("ok", false, "error", "记录不存在"));
+        }
+        Object rowOwner = row.get("ownerKey");
+        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        if (rowOwner != null && !String.valueOf(rowOwner).isEmpty()
+                && (ownerKey == null || !ownerKey.equals(String.valueOf(rowOwner))))
+        {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("ok", false, "error", "无权查看该记录"));
+        }
+        return ResponseEntity.ok(row);
     }
 
     /**
@@ -240,12 +334,6 @@ public class WebDownloadController
     }
 
     /**
-     * 「保存到本地」真正下载：{@code GET /tool/web/local/{postId}}
-     *
-     * <p>把服务端已下载好的 mp4 以附件形式返回；文件不存在则 404，
-     * 由前端先走准备流程（入队下载）再来取。</p>
-     */
-    /**
      * 批量下载：{@code GET /tool/web/local-zip/{postId}}
      *
      * <p>多段视频逐段 ffmpeg 落盘（video.mp4 / v2.mp4 / v3.mp4…），打成 zip 一次性返回。
@@ -253,6 +341,7 @@ public class WebDownloadController
      */
     @GetMapping("/local-zip/{postId}")
     public void localZip(@org.springframework.web.bind.annotation.PathVariable("postId") Long postId,
+            jakarta.servlet.http.HttpServletRequest request,
             jakarta.servlet.http.HttpServletResponse response) throws IOException
     {
         Map<String, Object> row = toolWebPostMapper.selectOne(postId);
@@ -261,55 +350,122 @@ public class WebDownloadController
             response.sendError(404);
             return;
         }
+        if (!ZIP_SLOTS.tryAcquire())
+        {
+            response.setStatus(503);
+            response.setHeader("Retry-After", "10");
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.setCharacterEncoding("utf-8");
+            response.getWriter().write("{\"error\":\"打包任务已满，请稍后重试\"}");
+            return;
+        }
         String sid = String.valueOf(row.get("sourceId"));
         int count = row.get("videoCount") == null ? 1 : Math.max(1, Integer.parseInt(String.valueOf(row.get("videoCount"))));
-        Path dir = Paths.get(WEBROOT, sid);
-        List<Path> files = new ArrayList<>();
-        long deadline = System.currentTimeMillis() + 180_000L;
-        for (int i = 0; i < count; i++)
+        // 请求线程立刻返回：等待落盘与打包丢给 ZIP_WAIT_POOL。
+        // 原来在 Tomcat 线程里最多 sleep 180s，并发几个就把线程池占满（P1-01）。
+        jakarta.servlet.AsyncContext ctx = request.startAsync();
+        ctx.setTimeout(200_000L);
+        try
         {
-            Path f = dir.resolve(i == 0 ? "video.mp4" : ("v" + (i + 1) + ".mp4"));
-            if (!Files.exists(f))
+            ZIP_WAIT_POOL.submit(() -> writeLocalZip(ctx, response, postId, sid, count));
+        }
+        catch (RuntimeException e)
+        {
+            ZIP_SLOTS.release();
+            throw e;
+        }
+    }
+
+    /** 等 sidecar 逐段落盘再打 zip；跑在 ZIP_WAIT_POOL 线程上，结束必须 complete() 并释放槽位 */
+    private void writeLocalZip(jakarta.servlet.AsyncContext ctx, jakarta.servlet.http.HttpServletResponse response,
+            Long postId, String sid, int count)
+    {
+        try
+        {
+            Path dir = Paths.get(WEBROOT, sid);
+            List<Path> files = new ArrayList<>();
+            long deadline = System.currentTimeMillis() + 180_000L;
+            for (int i = 0; i < count; i++)
             {
-                // 请 sidecar 用 ffmpeg 拉这一段，然后等它出现
-                triggerSidecarDownload(postId, i);
-                long until = Math.min(deadline, System.currentTimeMillis() + 90_000L);
-                while (!Files.exists(f) && System.currentTimeMillis() < until)
+                Path f = dir.resolve(i == 0 ? "video.mp4" : ("v" + (i + 1) + ".mp4"));
+                if (!Files.exists(f))
                 {
-                    try
+                    // 请 sidecar 用 ffmpeg 拉这一段，然后等它出现
+                    triggerSidecarDownload(postId, i);
+                    long until = Math.min(deadline, System.currentTimeMillis() + 90_000L);
+                    while (!Files.exists(f) && System.currentTimeMillis() < until)
                     {
                         Thread.sleep(1500);
                     }
-                    catch (InterruptedException e)
-                    {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
+                }
+                if (Files.exists(f))
+                {
+                    files.add(f);
                 }
             }
-            if (Files.exists(f))
+            if (files.isEmpty())
             {
-                files.add(f);
+                fail(response, 404);
+                return;
+            }
+            response.setContentType("application/zip");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                    "attachment; filename=\"mrds-" + sid + "-videos.zip\"");
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(response.getOutputStream()))
+            {
+                int seq = 1;
+                for (Path f : files)
+                {
+                    zos.putNextEntry(new java.util.zip.ZipEntry(
+                            String.format("%s-%02d.mp4", sid, seq++)));
+                    Files.copy(f, zos);
+                    zos.closeEntry();
+                }
             }
         }
-        if (files.isEmpty())
+        catch (InterruptedException e)
         {
-            response.sendError(404);
+            Thread.currentThread().interrupt();
+            fail(response, 503);
+        }
+        catch (IOException e)
+        {
+            log.warn("打包下载中断 postId={} err={}", postId, e.toString());
+        }
+        catch (RuntimeException e)
+        {
+            log.warn("打包下载失败 postId={} err={}", postId, e.toString());
+            fail(response, 500);
+        }
+        finally
+        {
+            ZIP_SLOTS.release();
+            try
+            {
+                ctx.complete();
+            }
+            catch (IllegalStateException ignored)
+            {
+                // 客户端已断开或 async 已超时，容器自己回收
+            }
+        }
+    }
+
+    /** 异步线程里改状态码：响应已提交就只能记日志 */
+    private void fail(jakarta.servlet.http.HttpServletResponse response, int status)
+    {
+        if (response.isCommitted())
+        {
             return;
         }
-        response.setContentType("application/zip");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
-                "attachment; filename=\"mrds-" + sid + "-videos.zip\"");
-        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(response.getOutputStream()))
+        try
         {
-            int seq = 1;
-            for (Path f : files)
-            {
-                zos.putNextEntry(new java.util.zip.ZipEntry(
-                        String.format("%s-%02d.mp4", sid, seq++)));
-                Files.copy(f, zos);
-                zos.closeEntry();
-            }
+            response.resetBuffer();
+            response.sendError(status);
+        }
+        catch (IOException e)
+        {
+            log.warn("回写状态码 {} 失败 err={}", status, e.toString());
         }
     }
 
@@ -328,6 +484,31 @@ public class WebDownloadController
         catch (Exception e)
         {
             log.warn("触发分段下载失败 postId={} index={} err={}", postId, index, e.toString());
+        }
+    }
+
+    /** 入参里的数字：缺失、空串、非数字都当成「没传」，不让匿名入参把接口打成 500 */
+    private static Long toLong(Object raw)
+    {
+        try
+        {
+            return raw == null ? null : Long.valueOf(String.valueOf(raw).trim());
+        }
+        catch (NumberFormatException e)
+        {
+            return null;
+        }
+    }
+
+    private static Integer toInt(Object raw)
+    {
+        try
+        {
+            return raw == null ? null : Integer.valueOf(String.valueOf(raw).trim());
+        }
+        catch (NumberFormatException e)
+        {
+            return null;
         }
     }
 

@@ -60,11 +60,17 @@ for (const id of uniq) {
 await b.close();
 
 const esc = (s) => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "''");
+// 先截断再转义：转义后 slice 会切在 '' 或 \\ 中间，整批 INSERT 直接 1064、一行都导不进去（P1-12）
+const clip = (s, n) => String(s == null ? '' : s).slice(0, n);
 const values = rows.map(r => '(' +
-  "'mrds', '" + esc(r.id) + "', '" + esc(r.title).slice(0, 900) + "', '" + esc(r.category) + "', '" +
+  "'mrds', '" + esc(clip(r.id, 64)) + "', '" + esc(clip(r.title, 900)) + "', '" + esc(r.category) + "', '" +
   esc(r.tags.join(',')) + "', '" + esc(r.cover) + "', '" + esc(r.date) + "', '" + esc(BASE + '/archives/' + r.id + '/') + "', " + (r.hasVideo ? 1 : 0) + ')');
+// 一行都没抓到就到此为止：空 values 拼出来的 SQL 是残句，而且会覆盖掉上一份能用的 .import.sql
+if (!values.length) { console.log('没有抓到任何帖子，未写文件、未导入'); process.exit(0); }
 const stmt = 'insert into tool_web_post (source, source_id, title, category, tags, cover, published_at, url, has_video) values\n' +
   values.join(',\n') + '\non duplicate key update title=values(title), category=values(category), tags=values(tags), cover=values(cover), published_at=values(published_at), has_video=values(has_video);\n';
+// 落文件前先校验：引号必须成对（截断/转义切在字面量内部的直接症状），坏 SQL 不要覆盖上一份
+if ((stmt.match(/'/g) || []).length % 2 !== 0) { console.log('SQL 校验失败（引号不成对），未写文件、未导入'); process.exit(1); }
 fs.writeFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../web-mirror/.import.sql'), stmt);
 const out = await execStdin(stmt);
 console.log('imported', rows.length, 'rows | mysql:', String(out).trim() || 'ok');

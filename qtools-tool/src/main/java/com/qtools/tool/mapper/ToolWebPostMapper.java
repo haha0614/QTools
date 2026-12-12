@@ -121,7 +121,7 @@ public interface ToolWebPostMapper
 
     Map<String, Object> selectDownload(@Param("id") Long id);
 
-    List<Map<String, Object>> selectDownloads(@Param("limit") int limit);
+    List<Map<String, Object>> selectDownloads(@Param("limit") int limit, @Param("ownerKey") String ownerKey);
 
     /** 标签黑名单 */
     List<String> selectBlockedTags(@Param("ownerKey") String ownerKey);

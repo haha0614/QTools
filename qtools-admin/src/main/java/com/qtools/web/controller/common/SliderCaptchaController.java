@@ -133,7 +133,15 @@ public class SliderCaptchaController
             return AjaxResult.error("请求过于频繁，请稍后再试");
         }
         String uuid = body.get("uuid") == null ? "" : String.valueOf(body.get("uuid"));
-        int offset = body.get("x") == null ? -9999 : (int) Double.parseDouble(String.valueOf(body.get("x")));
+        int offset;
+        try
+        {
+            offset = (int) Double.parseDouble(String.valueOf(body.get("x")));
+        }
+        catch (NumberFormatException e)
+        {
+            return AjaxResult.error("参数不合法：x 必须是数字");
+        }
 
         String answerKey = KEY_ANSWER + uuid;
         Object cached = redisCache.getCacheObject(answerKey);
@@ -141,9 +149,17 @@ public class SliderCaptchaController
         {
             return AjaxResult.error("验证已过期，请重新拖动");
         }
-        int answer = (int) Double.parseDouble(String.valueOf(cached));
         // 一次性：无论成功失败都作废，避免暴力试
         redisCache.deleteObject(answerKey);
+        int answer;
+        try
+        {
+            answer = (int) Double.parseDouble(String.valueOf(cached));
+        }
+        catch (NumberFormatException e)
+        {
+            return AjaxResult.error("验证已过期，请重新拖动");
+        }
 
         if (Math.abs(offset - answer) > TOLERANCE)
         {

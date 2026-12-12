@@ -688,7 +688,23 @@ async function downloadOne(id, index) {
     const size = fs.existsSync(part) ? fs.statSync(part).size : 0;
     if (size < 1024 * 1024) throw new Error('文件过小，可能下载失败');
     fs.renameSync(part, out);
-    await sqlOne("update tool_web_post set download_state='done', download_percent=100, video_file='/web/" + sid + "/video.mp4', downloaded_at=now() where id=" + id + ';');
+    // 落地名就写落地名：第 2..N 段存的是 v2.mp4/v3.mp4，写死 video.mp4 会让前端与导入流程
+    // 拿到第 1 段、甚至一个不存在的路径（P0-02）
+    const name = path.basename(out);
+    // download_state='done' 是「整帖下好了」的承诺（后端据此不再重试）：
+    // 只有第 1 段（index 0）或整帖段齐时才写，否则维持 running
+    let allThere = index === 0;
+    if (!allThere) {
+      try {
+        const cnt = Number(String(await sqlOne('select ifnull(video_count,0) from tool_web_post where id=' + id + ';')).trim()) || 0;
+        allThere = cnt > 0;
+        for (let k = 0; allThere && k < cnt; k += 1) {
+          const f = path.join(dir, k === 0 ? 'video.mp4' : 'v' + (k + 1) + '.mp4');
+          if (!fs.existsSync(f) || fs.statSync(f).size < 1024 * 1024) allThere = false;
+        }
+      } catch (e) { allThere = false; }
+    }
+    await sqlOne("update tool_web_post set download_state='" + (allThere ? 'done' : 'running') + "', download_percent=" + (allThere ? 100 : 99) + ", video_file='/web/" + sid + "/" + name + "', downloaded_at=now() where id=" + id + ';');
     console.log(new Date().toISOString(), 'download', id, 'ok', (size / 1048576).toFixed(1) + 'MB', ((Date.now() - t0) / 1000).toFixed(0) + 's');
   } catch (e) {
     try { if (fs.existsSync(part)) fs.unlinkSync(part); } catch (e2) { /* 留着也无害 */ }

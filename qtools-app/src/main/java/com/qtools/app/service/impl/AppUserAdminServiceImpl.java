@@ -13,6 +13,7 @@ import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import com.qtools.app.domain.AppUser;
 import com.qtools.app.domain.AppUserIdentity;
 import com.qtools.app.exception.AppException;
@@ -380,6 +381,7 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> delete(Long id, String confirm, Long operatorId)
     {
         // 防误删：必须显式带 confirm=1（或 true），否则不删

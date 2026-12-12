@@ -65,6 +65,12 @@ public class WebPlayController
     /** 重签 sidecar（doc/watermark/resign-sidecar.mjs） */
     private static final String SIDECAR = System.getProperty("qtools.resign.url", "http://127.0.0.1:8765");
 
+    /** 播放列表域名白名单的有效期：够一次播放用，过了就当没学到，避免只增不减 */
+    private static final long PLAYLIST_TTL_MS = 10 * 60 * 1000L;
+
+    /** 白名单条目数上限：超过就先清掉过期条目 */
+    private static final int PLAYLIST_CACHE_MAX = 512;
+
     /** 每个条目最近一次播放列表里出现过的域名，用于校验 part 的 u 参数 */
     private final Map<Long, PlaylistCache> playlistCache = new ConcurrentHashMap<>();
 
@@ -278,7 +284,7 @@ public class WebPlayController
                 // 只走 asr 这条路的帖子没人更新白名单，part.ts 就会 403（实测 Invalid data found）。
                 Set<String> asrHosts = new LinkedHashSet<>();
                 String asrPlaylist = rewriteAsr(text, id, asrHosts);
-                playlistCache.compute(id, (k, old) -> old == null ? new PlaylistCache(asrHosts) : old.merge(asrHosts));
+                rememberHosts(id, asrHosts);
                 HttpHeaders asrHeaders = new HttpHeaders();
                 asrHeaders.setContentType(MediaType.parseMediaType("application/vnd.apple.mpegurl"));
                 asrHeaders.set(HttpHeaders.CACHE_CONTROL, "no-store");
@@ -293,7 +299,7 @@ public class WebPlayController
             // 一条帖子可能有多段视频，各自的 CDN 域名不同。
             // 这里必须「合并」而不是覆盖：覆盖会让另一段的 key/分片域名从白名单里消失，
             // 表现为 keyLoadError（实测第 2 段播放失败就是这个原因）。
-            playlistCache.compute(id, (k, old) -> old == null ? new PlaylistCache(hosts) : old.merge(hosts));
+            rememberHosts(id, hosts);
             return new ResponseEntity<>(rewritten.getBytes(StandardCharsets.UTF_8), headers, HttpStatus.OK);
         }
         catch (Exception e)
@@ -813,6 +819,22 @@ public class WebPlayController
         }
     }
 
+    /**
+     * 记住这一帖播放列表里出现过的域名。
+     *
+     * <p>{@code compute} 内整体替换成不可变集合：另一个线程在 {@code isAllowed} 里做 {@code contains}
+     * 时要么看到旧集合、要么看到新集合，不会踩到 {@code addAll} 的中间态（分片被误判不在白名单 → 403）。</p>
+     */
+    private void rememberHosts(Long id, Set<String> hosts)
+    {
+        long now = System.currentTimeMillis();
+        playlistCache.compute(id, (k, old) -> old == null ? new PlaylistCache(hosts, now) : old.merge(hosts, now));
+        if (playlistCache.size() > PLAYLIST_CACHE_MAX)
+        {
+            playlistCache.entrySet().removeIf(e -> e.getValue().expired(now));
+        }
+    }
+
     /** u 参数校验：只放行 http(s) + 已知域名（含本次播放列表里出现过的域名），并挡掉内网地址 */
     private boolean isAllowed(Long id, String url)
     {
@@ -860,10 +882,18 @@ public class WebPlayController
                 }
             }
         }
+        long now = System.currentTimeMillis();
         PlaylistCache cached = playlistCache.get(id);
-        if (cached != null && cached.hosts.contains(lower))
+        if (cached != null)
         {
-            return true;
+            if (cached.expired(now))
+            {
+                playlistCache.remove(id, cached);
+            }
+            else if (cached.hosts.contains(lower))
+            {
+                return true;
+            }
         }
         for (String suffix : HOST_SUFFIXES)
         {
@@ -895,21 +925,31 @@ public class WebPlayController
         return text.length() <= 90 ? text : text.substring(0, 90) + "…";
     }
 
-    /** 播放列表里出现过的域名（10 分钟内有效，够一次播放用） */
+    /** 播放列表里出现过的域名（{@link #PLAYLIST_TTL_MS} 内有效，够一次播放用） */
     private static final class PlaylistCache
     {
+        /** 不可变：读线程只做 contains，不会看到半更新的集合 */
         private final Set<String> hosts;
 
-        private PlaylistCache(Set<String> hosts)
+        private final long expireAt;
+
+        private PlaylistCache(Set<String> hosts, long now)
         {
-            this.hosts = new LinkedHashSet<>(hosts);
+            this.hosts = Set.copyOf(hosts);
+            this.expireAt = now + PLAYLIST_TTL_MS;
         }
 
-        /** 把另一段视频的域名并进来（同一 id 的所有段共享一份白名单） */
-        private PlaylistCache merge(Set<String> more)
+        private boolean expired(long now)
         {
-            this.hosts.addAll(more);
-            return this;
+            return now >= expireAt;
+        }
+
+        /** 把另一段视频的域名并进来（同一 id 的所有段共享一份白名单）；返回新对象，由 compute 原子替换 */
+        private PlaylistCache merge(Set<String> more, long now)
+        {
+            Set<String> merged = new LinkedHashSet<>(hosts);
+            merged.addAll(more);
+            return new PlaylistCache(merged, now);
         }
     }
 }

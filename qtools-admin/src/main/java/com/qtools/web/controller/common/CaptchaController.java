@@ -11,7 +11,6 @@ import org.springframework.util.FastByteArrayOutputStream;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.google.code.kaptcha.Producer;
-import com.qtools.common.config.QToolsConfig;
 import com.qtools.common.constant.CacheConstants;
 import com.qtools.common.constant.Constants;
 import com.qtools.common.core.domain.AjaxResult;
@@ -74,7 +73,7 @@ public class CaptchaController
         BufferedImage image = null;
 
         // 生成验证码
-        String captchaType = QToolsConfig.getCaptchaType();
+        String captchaType = configService.selectCaptchaType();
         if ("math".equals(captchaType))
         {
             String capText = captchaProducerMath.createText();
@@ -86,6 +85,12 @@ public class CaptchaController
         {
             capStr = code = captchaProducer.createText();
             image = captchaProducer.createImage(capStr);
+        }
+
+        // slider / behavior 由滑块接口发放凭证；此处无图可出时不写缓存、不调 ImageIO
+        if (code == null || image == null)
+        {
+            return AjaxResult.error("当前验证码类型不支持图片验证码");
         }
 
         redisCache.setCacheObject(verifyKey, code, Constants.CAPTCHA_EXPIRATION, TimeUnit.MINUTES);

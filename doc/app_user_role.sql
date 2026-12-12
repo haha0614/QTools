@@ -53,13 +53,15 @@ SET @qt_owner_id := IFNULL(
 
 SET @qt_has_owner := (SELECT COUNT(*) FROM app_user WHERE role = 'owner');
 
-UPDATE app_user SET role = 'owner', updated_at = now()
+-- 注意：这里绝不能写 updated_at —— 该列由 22-app_user_ban.sql 才 ALTER 出来，
+-- 而本文件（21）按文件名排序先于 22 执行，引用它会让空卷首次初始化直接 ERROR 1054。
+UPDATE app_user SET role = 'owner'
  WHERE id = @qt_owner_id AND @qt_has_owner = 0;
 
 -- ----------------------------
 -- 4、执行后自检：打印当前 owner（含「无账号 / 已有 owner」两种跳过形态）
 -- ----------------------------
-SELECT id, username, nickname, role, updated_at AS role_updated_at
+SELECT id, username, nickname, role
   FROM app_user WHERE role = 'owner' ORDER BY id;
 
 SELECT IF((SELECT COUNT(*) FROM app_user WHERE role = 'owner') = 0,

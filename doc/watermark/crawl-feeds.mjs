@@ -39,6 +39,8 @@ console.log('feeds', feeds.length, feeds.map((f) => f.name).join(' | '));
 
 const seen = new Set();
 let rank = 0, inserted = 0, covers = 0;
+// 首页位次是跨页的全局计数：每页重置会让第 2 页首个帖也写成 home_rank=1（P2-09）
+let homePos = 0;
 const list = ONLY ? feeds.filter((f) => f.name.indexOf(ONLY) >= 0) : feeds;
 
 for (const feed of list) {
@@ -106,7 +108,6 @@ for (const feed of list) {
       c.featured = feed.name === '首页' ? 1 : 0;
     }
     let fresh = 0;
-    let homePos = 0;   // 首页 feed 里的位次（编辑排序）
     for (const c of cards) {
       if (c.skip) continue;
       if (seen.has(c.id)) continue;
@@ -132,7 +133,7 @@ for (const feed of list) {
         if (c.featured) {
           const kind = feed.name === '首页' ? 'home' : 'pinned';
           // 首页精选要记住编辑排列位次，精选带按它排才和主列表区分开
-          const homeRankSql = feed.name === '首页' ? ', home_rank=' + (homePos + 1) : '';
+          const homeRankSql = feed.name === '首页' ? ', home_rank=' + homePos : '';
           sql("update tool_web_post set featured=1, featured_kind=case when featured_kind is null or featured_kind='' or featured_kind='" + kind + "' then '" + kind + "' else 'both' end" + homeRankSql + " where source_id='" + esc(c.id) + "';");
         }
       }

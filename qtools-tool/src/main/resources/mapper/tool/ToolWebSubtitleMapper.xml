@@ -7,7 +7,7 @@
     <select id="selectOne" resultType="java.util.LinkedHashMap">
         select id, post_id as postId, seg, lang_src as langSrc, lang_dst as langDst,
                status, progress, dur_ms as durMs, cue_count as cueCount,
-               engine, file_path as filePath, err,
+               engine, file_path as filePath, err, owner_key as ownerKey,
                started_at as startedAt, created_at as createdAt, updated_at as updatedAt,
                (status = 1 and started_at is not null and started_at &lt; (now() - interval 2 hour)) as stale
         from tool_web_subtitle
@@ -20,6 +20,30 @@
         values (#{postId}, #{seg})
         on duplicate key update id = id
     </insert>
+
+    <!-- 建行时写归属键（P0-01）：已存在时 id = id 空更新，绝不覆盖别人的 owner_key -->
+    <insert id="insertIfAbsentOwned">
+        insert into tool_web_subtitle (post_id, seg, owner_key)
+        values (#{postId}, #{seg}, #{ownerKey})
+        on duplicate key update id = id
+    </insert>
+
+    <!-- 历史行（owner_key 为空）由第一个写的人认领；已有归属的行动不了 -->
+    <update id="claimOwner">
+        update tool_web_subtitle
+        set owner_key = #{ownerKey}
+        where post_id = #{postId} and seg = #{seg} and owner_key is null
+    </update>
+
+    <select id="countByPost" resultType="int">
+        select count(*) from tool_web_subtitle where post_id = #{postId}
+    </select>
+
+    <!-- 删除前的归属闸门：>0 就说明这条帖子的字幕里有别人的行。owner_key 为空的历史行不算别人的 -->
+    <select id="countByPostOtherOwner" resultType="int">
+        select count(*) from tool_web_subtitle
+        where post_id = #{postId} and owner_key is not null and owner_key != #{ownerKey}
+    </select>
 
     <update id="markRunning">
         update tool_web_subtitle

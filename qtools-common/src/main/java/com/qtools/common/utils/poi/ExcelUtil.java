@@ -336,8 +336,8 @@ public class ExcelUtil<T>
         }
         catch (Exception e)
         {
-            log.error("导入Excel异常{}", e.getMessage());
-            throw new UtilException(e.getMessage());
+            log.error("导入Excel异常", e);
+            throw new UtilException(e);
         }
         finally
         {
@@ -512,11 +512,14 @@ public class ExcelUtil<T>
                         {
                             StringBuilder propertyString = new StringBuilder();
                             List<PictureData> images = pictures.get(row.getRowNum() + "_" + entry.getKey());
-                            for (PictureData picture : images)
+                            if (images != null)
                             {
-                                byte[] data = picture.getData();
-                                String fileName = FileUtils.writeImportBytes(data);
-                                propertyString.append(fileName).append(SEPARATOR);
+                                for (PictureData picture : images)
+                                {
+                                    byte[] data = picture.getData();
+                                    String fileName = FileUtils.writeImportBytes(data);
+                                    propertyString.append(fileName).append(SEPARATOR);
+                                }
                             }
                             val = StringUtils.stripEnd(propertyString.toString(), SEPARATOR);
                         }

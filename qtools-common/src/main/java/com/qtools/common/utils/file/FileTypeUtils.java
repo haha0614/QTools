@@ -54,6 +54,11 @@ public class FileTypeUtils
     public static String getFileExtendName(byte[] photoByte)
     {
         String strFileExtendName = "JPG";
+        // 少于 10 字节读不到任何魔数位，直接给安全默认值
+        if (photoByte == null || photoByte.length < 10)
+        {
+            return strFileExtendName;
+        }
         if ((photoByte[0] == 71) && (photoByte[1] == 73) && (photoByte[2] == 70) && (photoByte[3] == 56)
                 && ((photoByte[4] == 55) || (photoByte[4] == 57)) && (photoByte[5] == 97))
         {
