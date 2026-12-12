@@ -10,6 +10,8 @@
  * crawl-feeds.browser.mjs / crawl-archives.browser.mjs（旧实现原样保留）。
  */
 
+import crypto from 'node:crypto';
+
 export const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
@@ -106,16 +108,62 @@ export function parseRss(html) {
   return out;
 }
 
-export async function downloadCover(url, destFile, { timeoutMs = 30000 } = {}) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length <= 5000) return { bytes: buf.length, written: false };
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  fs.mkdirSync(path.dirname(destFile), { recursive: true });
-  fs.writeFileSync(destFile, buf);
-  return { bytes: buf.length, written: true };
+/**
+ * 封面：pic.tukqxb.cn 发的是 AES-128-CBC 密文（Content-Type: binary/octet-stream），
+ * 站点靠主题 JS 的 decryptImage() 解出来再转 data URL 显示。直接落盘会得到
+ * 前端 <img> 解不开的二进制块——卡片退化成分类占位文字（2026-12-12 的灰卡事故）。
+ * key/iv 就是该 JS 里那两串下划线十进制还原出来的 ASCII。
+ */
+const COVER_KEY = Buffer.from('f5d965df75336270', 'utf8');
+const COVER_IV = Buffer.from('97b60394abc2fbe1', 'utf8');
+
+/** 按魔数判断是不是浏览器能解的图片；不是就返回空串 */
+export function sniffImage(buf) {
+  if (!buf || buf.length < 12) return '';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  if (buf.toString('latin1', 0, 3) === 'GIF') return 'gif';
+  if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return 'bmp';
+  return '';
+}
+
+function decryptCover(buf) {
+  try {
+    const d = crypto.createDecipheriv('aes-128-cbc', COVER_KEY, COVER_IV);
+    return Buffer.concat([d.update(buf), d.final()]);
+  } catch {
+    return null;
+  }
+}
+
+/** 取回来的响应：明文图片原样用，密文就解一次；都不是图片则报错（交给重试） */
+export function toImage(buf) {
+  if (sniffImage(buf)) return buf;
+  const plain = decryptCover(buf);
+  if (plain && sniffImage(plain)) return plain;
+  throw new Error('不是图片 ' + Buffer.from(buf.subarray(0, 4)).toString('hex'));
+}
+
+export async function downloadCover(url, destFile, { timeoutMs = 30000, tries = 3 } = {}) {
+  let lastErr = 'cover fail';
+  for (let i = 1; i <= tries; i++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA, Referer: 'https://brief.srxsdxui.cc/' }, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const buf = toImage(Buffer.from(await res.arrayBuffer()));
+      if (buf.length <= 5000) return { bytes: buf.length, written: false, format: sniffImage(buf) };
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      fs.mkdirSync(path.dirname(destFile), { recursive: true });
+      fs.writeFileSync(destFile, buf);
+      return { bytes: buf.length, written: true, format: sniffImage(buf) };
+    } catch (e) {
+      lastErr = String((e && e.message) || e);
+      if (i < tries) await new Promise((r) => setTimeout(r, 400 * i));
+    }
+  }
+  throw new Error(lastErr);
 }
 
 /** 并发跑一组任务，保持顺序返回 */
