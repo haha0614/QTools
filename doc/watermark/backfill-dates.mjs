@@ -90,8 +90,11 @@ async function fetchHtml(url, depth = 0) {
       const r = await fetch(url, { headers: { 'user-agent': UA, referer: BASE + '/' }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location') || '';
-        if (/mrds66\.com|\.(jpe?g|png|gif|webp)$/i.test(loc)) return { dead: true, status: r.status };
-        if (loc && depth < 2) {
+        // 被删的帖子会被 302 到各种推广页（图床 mrds66.com、随机域名 + .html、甚至带端口的垃圾站），
+        // 只有仍然指回 /archives/<数字>/ 的跳转才值得跟（那是域名轮换）
+        const target = loc ? new URL(loc, url) : null;
+        if (!target || !/^\/archives\/\d+\/?$/.test(target.pathname)) return { dead: true, status: r.status };
+        if (loc && depth < 5) {
           // 301 是域名轮换：别直接用 Location 的 path（源站偶尔把路径改短/改写），
           // 只换主机、保留原路径，免得跟到别的帖子或空页
           const to = new URL(loc, url);
