@@ -39,6 +39,9 @@ public class AppUser
     /** 审核备注（拒绝原因等） */
     private String reviewNote;
 
+    /** 管理员备注（仅后台可见，不参与登录拦截，也不作为拒绝原因） */
+    private String adminNote;
+
     /** 最近一次审核时间 */
     private LocalDateTime reviewedAt;
 
@@ -159,6 +162,16 @@ public class AppUser
     public void setReviewNote(String reviewNote)
     {
         this.reviewNote = reviewNote;
+    }
+
+    public String getAdminNote()
+    {
+        return adminNote;
+    }
+
+    public void setAdminNote(String adminNote)
+    {
+        this.adminNote = adminNote;
     }
 
     public LocalDateTime getReviewedAt()

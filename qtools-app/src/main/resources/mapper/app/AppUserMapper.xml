@@ -18,6 +18,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="bannedReason" column="banned_reason" />
         <result property="bannedAt"     column="banned_at"     />
         <result property="reviewNote"   column="review_note"   />
+        <result property="adminNote"    column="admin_note"    />
         <result property="reviewedAt"   column="reviewed_at"   />
         <result property="reviewedBy"   column="reviewed_by"   />
         <result property="inviteCode"   column="invite_code"   />
@@ -29,7 +30,7 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
 
     <sql id="selectUserColumns">
         id, username, nickname, avatar, password_hash, status, role, max_rating, banned, banned_reason, banned_at,
-        review_note, reviewed_at, reviewed_by, invite_code, register_ip, created_at, last_login_at, updated_at
+        review_note, admin_note, reviewed_at, reviewed_by, invite_code, register_ip, created_at, last_login_at, updated_at
     </sql>
 
     <!-- 管理端列表条件：审核状态精确匹配 + 封禁维度 + 用户名/昵称模糊 -->
@@ -60,8 +61,8 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     </select>
 
     <select id="selectByIdentity" resultMap="AppUserResult">
-        select u.id, u.username, u.nickname, u.avatar, u.password_hash, u.status, u.role, u.banned,
-               u.banned_reason, u.banned_at, u.review_note, u.reviewed_at, u.reviewed_by,
+        select u.id, u.username, u.nickname, u.avatar, u.password_hash, u.status, u.role, u.max_rating, u.banned,
+               u.banned_reason, u.banned_at, u.review_note, u.admin_note, u.reviewed_at, u.reviewed_by,
                u.invite_code, u.register_ip, u.created_at, u.last_login_at, u.updated_at
         from app_user u
         inner join app_user_identity i on i.user_id = u.id
@@ -109,13 +110,13 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         where id = #{id}
     </update>
 
-    <!-- 只改显式提供过的字段（setNickname/setAvatar/setReviewNote）；updated_at 每次写都刷新 -->
+    <!-- 只改显式提供过的字段（setNickname/setAvatar/setAdminNote）；review_note 只由审核接口写；updated_at 每次写都刷新 -->
     <update id="updateProfile">
         update app_user
         <set>
             <if test="setNickname">nickname = #{nickname,jdbcType=VARCHAR},</if>
             <if test="setAvatar">avatar = #{avatar,jdbcType=LONGVARCHAR},</if>
-            <if test="setReviewNote">review_note = #{reviewNote,jdbcType=VARCHAR},</if>
+            <if test="setAdminNote">admin_note = #{adminNote,jdbcType=VARCHAR},</if>
             updated_at = now()
         </set>
         where id = #{id}
@@ -163,4 +164,3 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     </select>
 
 </mapper>
-

@@ -10,10 +10,10 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         values (#{userId}, #{tokenId}, #{userAgent,jdbcType=VARCHAR}, #{ip,jdbcType=VARCHAR}, #{expiresAt})
     </insert>
 
-    <!-- 会话有效性唯一的权威判定：未撤销 + 未过期 -->
+    <!-- 会话有效性唯一的权威判定：未撤销 + 未过期 + 属于 JWT sub 对应用户 -->
     <select id="countValidJti" resultType="int">
         select count(1) from app_user_token
-        where token_id = #{jti} and revoked = 0 and expires_at &gt; now()
+        where token_id = #{jti} and user_id = #{userId} and revoked = 0 and expires_at &gt; now()
     </select>
 
     <update id="revoke">
@@ -24,8 +24,21 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         update app_user_token set revoked = 1 where user_id = #{userId} and revoked = 0
     </update>
 
+    <update id="revokeOthersByUser">
+        update app_user_token set revoked = 1
+        where user_id = #{userId} and revoked = 0 and token_id &lt;&gt; #{keepJti}
+    </update>
+
     <delete id="deleteByUser">
         delete from app_user_token where user_id = #{userId}
+    </delete>
+
+    <delete id="deleteExpired">
+        delete from app_user_token where expires_at &lt; now()
+    </delete>
+
+    <delete id="deleteOrphans">
+        delete t from app_user_token t left join app_user u on u.id = t.user_id where u.id is null
     </delete>
 
 </mapper>

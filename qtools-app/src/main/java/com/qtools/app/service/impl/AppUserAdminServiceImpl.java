@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -84,6 +85,10 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
     /** 角色缓存（P5.89）：改完角色立刻失效，不让站长权限等 30s */
     @Autowired
     private AppRoleResolver appRoleResolver;
+
+    /** 删除账号时同事务清理归属该账号的工具站数据（u:<id>）；这些表在工具站，无 app 模块 mapper */
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(10);
 
@@ -236,17 +241,14 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
             patch.put("avatar", avatar);
         }
 
-        // 备注列名在接口上有三个别名：reviewNote（表字段原名）/ note / remark
-        boolean setNote = body != null && (body.containsKey("reviewNote") || body.containsKey("note")
-                || body.containsKey("remark"));
-        String reviewNote = null;
+        // 管理员备注单独一列 admin_note：不再写 review_note（后者是审核拒绝原因，会直接出现在被拒用户的登录提示里）
+        boolean setNote = body != null && body.containsKey("adminNote");
+        String adminNote = null;
         if (setNote)
         {
-            Object raw = body.containsKey("reviewNote") ? body.get("reviewNote")
-                    : (body.containsKey("note") ? body.get("note") : body.get("remark"));
-            reviewNote = trim(text(raw), NOTE_MAX);
-            patch.put("setReviewNote", true);
-            patch.put("reviewNote", reviewNote);
+            adminNote = trim(text(body.get("adminNote")), NOTE_MAX);
+            patch.put("setAdminNote", true);
+            patch.put("adminNote", adminNote);
         }
 
         // P5.89：角色（user / owner）也走这条改资料接口 —— 管理端「角色」列行内切换就调它
@@ -265,12 +267,12 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
 
         if (!setNickname && !setAvatar && !setNote && !setRole)
         {
-            throw AppException.badRequest("没有要修改的字段（支持 nickname / avatar / reviewNote / role）");
+            throw AppException.badRequest("没有要修改的字段（支持 nickname / avatar / adminNote / role）");
         }
 
         boolean sameNickname = !setNickname || Objects.equals(nickname, user.getNickname());
         boolean sameAvatar = !setAvatar || Objects.equals(avatar, emptyToNull(user.getAvatar()));
-        boolean sameNote = !setNote || Objects.equals(reviewNote, user.getReviewNote());
+        boolean sameNote = !setNote || Objects.equals(adminNote, user.getAdminNote());
         boolean sameRole = !setRole || Objects.equals(role, roleOf(user));
         if (sameNickname && sameAvatar && sameNote && sameRole)
         {
@@ -375,9 +377,26 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
             throw AppException.badRequest("删除需要二次确认：请带 ?confirm=1");
         }
         AppUser user = requireUser(id);
+        if (operatorId != null && operatorId.equals(id))
+        {
+            throw AppException.badRequest("不能删除当前登录账号");
+        }
+        if (IAppRoleResolver.ROLE_OWNER.equals(roleOf(user))
+                && appUserMapper.countByRole(IAppRoleResolver.ROLE_OWNER) <= 1)
+        {
+            throw AppException.badRequest("不能删除最后一个站长");
+        }
         int tokens = appUserTokenMapper.deleteByUser(id);
         int identities = appUserIdentityMapper.deleteByUserId(id);
         appUserMapper.deleteById(id);
+        // 同事务清理该账号在工具站的归属数据（登录态 owner_key = u:<id>），避免留下看不见也删不掉的孤儿行
+        String ownerKey = "u:" + id;
+        int userItems = jdbcTemplate.update("delete from tool_web_user_item where owner_key = ?", ownerKey);
+        int tagBlocks = jdbcTemplate.update("delete from tool_web_tag_block where owner_key = ?", ownerKey);
+        int downloads = jdbcTemplate.update("delete from tool_web_download where owner_key = ?", ownerKey);
+        int subtitles = jdbcTemplate.update("delete from tool_web_subtitle where owner_key = ?", ownerKey);
+        int toolFavorites = jdbcTemplate.update("delete from tool_favorite where owner_key = ?", ownerKey);
+        int toolVisits = jdbcTemplate.update("delete from tool_visit where owner_key = ?", ownerKey);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", true);
@@ -388,6 +407,12 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         Map<String, Object> cascaded = new LinkedHashMap<>();
         cascaded.put("tokens", tokens);
         cascaded.put("identities", identities);
+        cascaded.put("userItems", userItems);
+        cascaded.put("tagBlocks", tagBlocks);
+        cascaded.put("downloads", downloads);
+        cascaded.put("subtitles", subtitles);
+        cascaded.put("toolFavorites", toolFavorites);
+        cascaded.put("toolVisits", toolVisits);
         result.put("cascaded", cascaded);
         result.put("updatedBy", operatorId);
         return result;
@@ -581,6 +606,7 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         view.put("lastLoginTime", format(user.getLastLoginAt()));
         view.put("updateTime", format(user.getUpdatedAt()));
         view.put("reviewNote", user.getReviewNote());
+        view.put("adminNote", user.getAdminNote());
         view.put("reviewedAt", format(user.getReviewedAt()));
         view.put("reviewedBy", user.getReviewedBy());
         view.put("hasPassword", user.getPasswordHash() != null && !user.getPasswordHash().isEmpty());
@@ -725,7 +751,7 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         AppUser user = appUserMapper.selectById(id);
         if (user == null)
         {
-            throw AppException.badRequest("账号不存在: " + id);
+            throw new AppException(404, "账号不存在: " + id);
         }
         appUserMapper.updateMaxRating(id, value);
         Map<String, Object> view = adminView(appUserMapper.selectById(id));

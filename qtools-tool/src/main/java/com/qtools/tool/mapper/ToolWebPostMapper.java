@@ -3,6 +3,7 @@ package com.qtools.tool.mapper;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.annotations.Param;
+import com.qtools.tool.web.support.WebPostFilter;
 
 /**
  * 外部站点条目索引（P6.110）
@@ -12,44 +13,20 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface ToolWebPostMapper
 {
-    /** 分页查询（q 命中标题或标签；category / tag 精确匹配） */
-    List<Map<String, Object>> selectPage(@Param("source") String source, @Param("qLike") String qLike,
-            @Param("ftQuery") String ftQuery, @Param("ftOr") Boolean ftOr,
-            @Param("likeTokens") java.util.List<String> likeTokens,
-            @Param("category") String category, @Param("tag") String tag,
-            @Param("tags") java.util.List<String> tags, @Param("blockTags") java.util.List<String> blockTags,
-            @Param("dateFrom") String dateFrom, @Param("dateTo") String dateTo,
-            @Param("featured") String featured,
-            @Param("videoType") String videoType, @Param("minVideos") Integer minVideos,
-            @Param("orientation") String orientation,
-            @Param("offset") int offset, @Param("limit") int limit);
+    /** 分页查询（全部筛选条件统一放在 WebPostFilter，SQL 与计数/定位/日历共用同一段条件） */
+    List<Map<String, Object>> selectPage(WebPostFilter filter);
 
-    long countPage(@Param("source") String source, @Param("qLike") String qLike,
-            @Param("ftQuery") String ftQuery, @Param("ftOr") Boolean ftOr,
-            @Param("likeTokens") java.util.List<String> likeTokens,
-            @Param("category") String category, @Param("tag") String tag,
-            @Param("tags") java.util.List<String> tags, @Param("blockTags") java.util.List<String> blockTags,
-            @Param("dateFrom") String dateFrom, @Param("dateTo") String dateTo,
-            @Param("featured") String featured,
-            @Param("videoType") String videoType, @Param("minVideos") Integer minVideos,
-            @Param("orientation") String orientation);
+    long countPage(WebPostFilter filter);
 
     /** 方向分布：{@code [{o:'l',c:2453},{o:'p',c:2403}]}（只统计已判定方向的） */
-    java.util.List<Map<String, Object>> selectOrientationCounts(@Param("source") String source);
+    List<Map<String, Object>> selectOrientationCounts(@Param("source") String source,
+            @Param("blockTags") List<String> blockTags);
 
     /** 找"该日期（含）之前最新的一条"，用于按日期跳转时直接定位到那条真实帖子 */
-    Long selectIdByDate(@Param("source") String source, @Param("dateTo") String dateTo,
-            @Param("category") String category, @Param("tag") String tag,
-            @Param("blockTags") java.util.List<String> blockTags);
+    Long selectIdByDate(WebPostFilter filter);
 
     /** 每天有多少条（自定义月历用） */
-    java.util.List<Map<String, Object>> selectDayCounts(@Param("source") String source,
-            @Param("from") String from, @Param("to") String to,
-            @Param("category") String category, @Param("tag") String tag);
-
-    /** 按日期定位：某日期之后还有多少条（用来算"这个日期落在第几页"） */
-    long countAfterDate(@Param("source") String source, @Param("dateTo") String dateTo,
-            @Param("category") String category, @Param("tag") String tag);
+    List<Map<String, Object>> selectDayCounts(WebPostFilter filter);
 
     Map<String, Object> selectOne(@Param("id") Long id);
 
@@ -84,25 +61,27 @@ public interface ToolWebPostMapper
             @Param("videoUrls") String videoUrls, @Param("videoCount") int videoCount);
 
     /** 分类计数（只列有内容的分类） */
-    List<Map<String, Object>> selectCategoryCounts(@Param("source") String source);
+    List<Map<String, Object>> selectCategoryCounts(@Param("source") String source,
+            @Param("blockTags") List<String> blockTags);
 
-    /** 全部标签原文（逗号分隔），由调用方切分统计 —— 标签是逗号串，SQL 里拆不划算 */
-    List<String> selectAllTags(@Param("source") String source);
+    /** 全部标签原文（逗号分隔，已排除含被屏蔽标签的条目），由调用方切分统计 —— 标签是逗号串，SQL 里拆不划算 */
+    List<String> selectAllTags(@Param("source") String source,
+            @Param("blockTags") List<String> blockTags);
 
     /** 有内容的日期（yyyy-MM-dd + 条数）：前端用它把没有内容的日期置灰 */
-    List<Map<String, Object>> selectDateCounts(@Param("source") String source);
+    List<Map<String, Object>> selectDateCounts(@Param("source") String source,
+            @Param("blockTags") List<String> blockTags);
 
     /** 定位：某条在当前筛选下排第几（0-based），用于"回到上次浏览位置"直接跳页 */
-    long countBefore(@Param("postId") Long postId, @Param("source") String source,
-            @Param("category") String category, @Param("tag") String tag,
-            @Param("tags") java.util.List<String> tags, @Param("blockTags") java.util.List<String> blockTags,
-            @Param("dateFrom") String dateFrom, @Param("dateTo") String dateTo,
-            @Param("featured") String featured);
+    long countBefore(WebPostFilter filter);
+
+    /** 锚点是否仍在当前筛选结果集内 */
+    long countAnchorMatch(WebPostFilter filter);
 
     /** 有真实日期的条数（日期筛选能覆盖到的部分） */
-    long countDated(@Param("source") String source);
+    long countDated(@Param("source") String source, @Param("blockTags") List<String> blockTags);
 
-    long countAll(@Param("source") String source);
+    long countAll(@Param("source") String source, @Param("blockTags") List<String> blockTags);
 
     /** 收藏 / 看过 写入（重复插入忽略） */
     int addUserItem(@Param("ownerKey") String ownerKey, @Param("postId") Long postId, @Param("kind") String kind);
@@ -130,11 +109,10 @@ public interface ToolWebPostMapper
 
     int removeBlockedTag(@Param("ownerKey") String ownerKey, @Param("tag") String tag);
 
-    /** 收藏 / 浏览记录的分页行（连主表，直接可渲染） */
-    List<Map<String, Object>> selectUserItems(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
-            @Param("offset") int offset, @Param("limit") int limit);
+    /** 收藏 / 浏览记录的分页行（连主表，应用当前筛选与黑名单，结果与 /posts 同结构） */
+    List<Map<String, Object>> selectUserItems(WebPostFilter filter);
 
-    long countUserItems(@Param("ownerKey") String ownerKey, @Param("kind") String kind);
+    long countUserItems(WebPostFilter filter);
 
     /** 某个 owner 的收藏 / 看过 id 列表（新的在前） */
     List<Long> selectUserItemIds(@Param("ownerKey") String ownerKey, @Param("kind") String kind,

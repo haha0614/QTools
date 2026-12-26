@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+"http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    工具收藏表 tool_favorite 映射文件。
+    归属键 owner_key：登录态 u:<userId>，匿名态为设备键；列表只返回仍在启用状态的工具。
+-->
+<mapper namespace="com.qtools.tool.mapper.ToolFavoriteMapper">
+
+    <select id="selectToolFavorites" resultType="java.util.LinkedHashMap">
+        select f.tool_id as toolId,
+               t.tool_name as toolName,
+               t.tool_desc as toolDesc,
+               t.tool_route as toolRoute,
+               t.icon as icon,
+               t.category as category,
+               date_format(f.created_at, '%Y-%m-%d %H:%i:%s') as markedAt
+        from tool_favorite f
+        join tool_info t on t.id = f.tool_id and t.status = '0'
+        where f.owner_key = #{owner}
+        order by f.created_at desc, f.id desc
+        limit #{offset}, #{limit}
+    </select>
+
+    <select id="countToolFavorites" resultType="int">
+        select count(*)
+        from tool_favorite f
+        join tool_info t on t.id = f.tool_id and t.status = '0'
+        where f.owner_key = #{owner}
+    </select>
+
+    <insert id="addToolFavorite">
+        insert ignore into tool_favorite (owner_key, tool_id, created_at)
+        values (#{owner}, #{toolId}, now())
+    </insert>
+
+    <delete id="removeToolFavorite">
+        delete from tool_favorite where owner_key = #{owner} and tool_id = #{toolId}
+    </delete>
+
+    <select id="countEnabledTool" resultType="int">
+        select count(*) from tool_info where id = #{toolId} and status = '0'
+    </select>
+
+</mapper>

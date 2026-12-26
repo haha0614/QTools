@@ -25,6 +25,9 @@ public class ToolVisit extends BaseEntity
     /** 浏览器 User-Agent（最长 512 字符） */
     private String userAgent;
 
+    /** 归属键：登录态 u:<userId>，匿名态为设备键；老数据为 null */
+    private String ownerKey;
+
     public Long getId()
     {
         return id;
@@ -65,9 +68,20 @@ public class ToolVisit extends BaseEntity
         this.userAgent = userAgent;
     }
 
+    public String getOwnerKey()
+    {
+        return ownerKey;
+    }
+
+    public void setOwnerKey(String ownerKey)
+    {
+        this.ownerKey = ownerKey;
+    }
+
     @Override
     public String toString()
     {
-        return "ToolVisit [id=" + id + ", toolId=" + toolId + ", ip=" + ip + ", userAgent=" + userAgent + "]";
+        return "ToolVisit [id=" + id + ", toolId=" + toolId + ", ip=" + ip + ", userAgent=" + userAgent
+                + ", ownerKey=" + ownerKey + "]";
     }
 }

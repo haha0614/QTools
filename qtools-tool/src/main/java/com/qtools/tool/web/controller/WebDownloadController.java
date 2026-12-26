@@ -142,7 +142,7 @@ public class WebDownloadController
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
         Map<String, Object> out = new LinkedHashMap<>();
-        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = webOwnerResolver.resolveStrict(authorization, ownerHeader, null);
         if (ownerKey == null)
         {
             out.put("ok", false);
@@ -166,6 +166,8 @@ public class WebDownloadController
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
         Map<String, Object> out = new LinkedHashMap<>();
+        // 先校验归属（失效 Bearer 直接 401，不留下一条没有归属的下载记录）
+        String ownerKey = webOwnerResolver.resolveStrict(authorization, ownerHeader, null);
         Long postId = toLong(body.get("postId"));
         String mode = body.get("mode") == null ? "local" : String.valueOf(body.get("mode"));
         String params = body.get("params") == null ? null
@@ -179,7 +181,6 @@ public class WebDownloadController
         String kind = body.get("kind") == null ? "local" : String.valueOf(body.get("kind"));
         toolWebPostMapper.insertDownload(postId, mode, "queued", params, kind);
         long id = toolWebPostMapper.selectLastInsertId();
-        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
         if (ownerKey != null)
         {
             // 归属键随行落库：匿名前台只能动自己那条（P0-01）
@@ -213,7 +214,7 @@ public class WebDownloadController
             return out;
         }
         Object rowOwner = row.get("ownerKey");
-        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = webOwnerResolver.resolveStrict(authorization, ownerHeader, null);
         // 迁移前的老记录 owner_key 为空，放行以免部署瞬间打断在途下载；新记录一律按归属校验
         if (rowOwner != null && !String.valueOf(rowOwner).isEmpty()
                 && (ownerKey == null || !ownerKey.equals(String.valueOf(rowOwner))))
@@ -250,7 +251,7 @@ public class WebDownloadController
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
         Map<String, Object> out = new LinkedHashMap<>();
-        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = webOwnerResolver.resolveStrict(authorization, ownerHeader, null);
         // 没有归属标识就看不到任何记录：列表里有 params/error，不能全站共看（P0-01 同一条缝）
         List<Map<String, Object>> rows = ownerKey == null ? List.of()
                 : toolWebPostMapper.selectDownloads(Math.min(Math.max(limit, 1), 100), ownerKey);
@@ -270,7 +271,7 @@ public class WebDownloadController
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("ok", false, "error", "记录不存在"));
         }
         Object rowOwner = row.get("ownerKey");
-        String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = webOwnerResolver.resolveStrict(authorization, ownerHeader, null);
         if (rowOwner != null && !String.valueOf(rowOwner).isEmpty()
                 && (ownerKey == null || !ownerKey.equals(String.valueOf(rowOwner))))
         {

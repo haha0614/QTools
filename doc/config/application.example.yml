@@ -49,3 +49,27 @@ qtools:
   web:
     userDist: 'D:/project/QTools-All/QTools-C/dist'
     adminDist: 'D:/project/QTools-All/QTools-M/dist'
+  # 跨域白名单：只有列在这里的前端 Origin 才会收到 Access-Control-Allow-Origin（精确匹配，逗号分隔）
+  # 不配时的默认值 = http://127.0.0.1,http://localhost,https://127.0.0.1,https://localhost
+  cors:
+    allowed-origins: 'http://127.0.0.1,http://localhost,https://127.0.0.1,https://localhost'
+  # 用户端登录（qtools-app）。jwt.secret 只写在 secret.yml（或 QTOOLS_APP_JWT_SECRET），且必须与后台 token.secret 不同
+  app:
+    security:
+      # 同一 IP+账号 连续失败上限 / 窗口（分钟）
+      loginMaxAttempts: 5
+      loginWindowMinutes: 10
+      # 仅按账号（跨 IP）的失败上限 / 窗口，防换 IP 撞库同一账号
+      loginIdentifierMaxAttempts: 20
+      loginIdentifierWindowMinutes: 10
+      # 仅按 IP（跨账号）的失败上限 / 窗口，防单 IP 撞库
+      loginIpMaxAttempts: 30
+      loginIpWindowMinutes: 10
+      # 同一 IP 成功注册上限（次/小时、次/天），0 = 关闭
+      registerMaxPerHour: 3
+      registerMaxPerDay: 10
+      # 受信反代（只有 RemoteAddr 命中这里才解析 X-Forwarded-For，并取最后一段作为真实客户端 IP）
+      trustedProxies:
+        - 127.0.0.1
+        - '::1'
+        - '0:0:0:0:0:0:0:1'

@@ -13,13 +13,39 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="toolId"     column="tool_id"    />
         <result property="ip"         column="ip"         />
         <result property="userAgent"  column="user_agent" />
+        <result property="ownerKey"   column="owner_key"  />
         <result property="createTime" column="create_time" />
     </resultMap>
 
     <!-- 新增一条访问埋点记录；tool_id 不做外键校验，允许前端兜底 id -->
     <insert id="insertToolVisit" parameterType="com.qtools.tool.domain.ToolVisit" useGeneratedKeys="true" keyProperty="id">
-        insert into tool_visit (tool_id, ip, user_agent, create_time)
-        values (#{toolId}, #{ip}, #{userAgent}, #{createTime})
+        insert into tool_visit (tool_id, ip, user_agent, owner_key, create_time)
+        values (#{toolId}, #{ip}, #{userAgent}, #{ownerKey}, #{createTime})
     </insert>
+
+    <!-- 工具使用记录：按工具去重，取最近一次使用时间与使用次数；只列仍启用的工具 -->
+    <select id="selectToolHistory" resultType="java.util.LinkedHashMap">
+        select t.id as toolId,
+               t.tool_name as toolName,
+               t.tool_desc as toolDesc,
+               t.tool_route as toolRoute,
+               t.icon as icon,
+               t.category as category,
+               date_format(max(v.create_time), '%Y-%m-%d %H:%i:%s') as usedAt,
+               count(*) as useCount
+        from tool_visit v
+        join tool_info t on t.id = v.tool_id and t.status = '0'
+        where v.owner_key = #{owner}
+        group by t.id, t.tool_name, t.tool_desc, t.tool_route, t.icon, t.category
+        order by max(v.create_time) desc, t.id desc
+        limit #{offset}, #{limit}
+    </select>
+
+    <select id="countToolHistory" resultType="int">
+        select count(distinct v.tool_id)
+        from tool_visit v
+        join tool_info t on t.id = v.tool_id and t.status = '0'
+        where v.owner_key = #{owner}
+    </select>
 
 </mapper>

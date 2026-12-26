@@ -193,7 +193,8 @@ public class AppJwtService
             return null;
         }
         // 会话表是撤销的唯一权威：登出后同一个 token 必须立刻失效
-        if (appUserTokenMapper.countValidJti(jti) <= 0)
+        // 同时把会话行绑定到 JWT 的 sub：即使 jti 碰撞/被换绑，也不能拿别人的会话行通过
+        if (appUserTokenMapper.countValidJti(jti, userId) <= 0)
         {
             return null;
         }

@@ -1,5 +1,8 @@
 package com.qtools.app.config;
 
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -28,13 +31,33 @@ public class AppFilterConfig
 
     @Bean
     public FilterRegistrationBean<AppJwtFilter> appJwtFilterRegistration(AppJwtService appJwtService,
-            AppUserGuard appUserGuard)
+            AppUserGuard appUserGuard,
+            @Value("${qtools.cors.allowed-origins:http://127.0.0.1,http://localhost,https://127.0.0.1,https://localhost}")
+            String allowedOrigins)
     {
         FilterRegistrationBean<AppJwtFilter> registration = new FilterRegistrationBean<>();
-        registration.setFilter(new AppJwtFilter(appJwtService, appUserGuard));
+        registration.setFilter(new AppJwtFilter(appJwtService, appUserGuard, parseOrigins(allowedOrigins)));
         registration.addUrlPatterns("/api/app/*");
         registration.setName("appJwtFilter");
         registration.setOrder(APP_FILTER_ORDER);
         return registration;
+    }
+
+    private static List<String> parseOrigins(String raw)
+    {
+        List<String> origins = new ArrayList<>();
+        if (raw == null)
+        {
+            return origins;
+        }
+        for (String part : raw.split(","))
+        {
+            String origin = part.trim();
+            if (!origin.isEmpty())
+            {
+                origins.add(origin);
+            }
+        }
+        return origins;
     }
 }

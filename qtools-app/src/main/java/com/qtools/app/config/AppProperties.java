@@ -1,5 +1,8 @@
 package com.qtools.app.config;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -220,12 +223,34 @@ public class AppProperties
         }
     }
 
-    /** 登录失败限流：同 IP + 标识，窗口内最多失败次数 */
+    /** 登录/注册失败限流与客户端 IP 解析配置 */
     public static class Security
     {
         private int loginMaxAttempts = 5;
 
         private int loginWindowMinutes = 10;
+
+        /** 仅按「标识」维度的失败上限（防换 IP 撞同一账号；同时限制恶意用错密码锁死他人账号） */
+        private int loginIdentifierMaxAttempts = 20;
+
+        private int loginIdentifierWindowMinutes = 10;
+
+        /** 仅按「IP」维度的失败上限（防单 IP 换不同标识撞库） */
+        private int loginIpMaxAttempts = 30;
+
+        private int loginIpWindowMinutes = 10;
+
+        /** 同 IP 每小时最多成功注册数 */
+        private int registerMaxPerHour = 3;
+
+        /** 同 IP 每天最多成功注册数 */
+        private int registerMaxPerDay = 10;
+
+        /**
+         * 受信反向代理地址（只有直连来源在这些地址里时才读取 X-Forwarded-For 的最后一个地址）。
+         * 默认只信本机 nginx；直连 8080 的请求一律用 RemoteAddr，防止伪造 X-Forwarded-For 绕过限流。
+         */
+        private List<String> trustedProxies = new ArrayList<>(Arrays.asList("127.0.0.1", "::1", "0:0:0:0:0:0:0:1"));
 
         public int getLoginMaxAttempts()
         {
@@ -245,6 +270,76 @@ public class AppProperties
         public void setLoginWindowMinutes(int loginWindowMinutes)
         {
             this.loginWindowMinutes = loginWindowMinutes;
+        }
+
+        public int getLoginIdentifierMaxAttempts()
+        {
+            return loginIdentifierMaxAttempts;
+        }
+
+        public void setLoginIdentifierMaxAttempts(int loginIdentifierMaxAttempts)
+        {
+            this.loginIdentifierMaxAttempts = loginIdentifierMaxAttempts;
+        }
+
+        public int getLoginIdentifierWindowMinutes()
+        {
+            return loginIdentifierWindowMinutes;
+        }
+
+        public void setLoginIdentifierWindowMinutes(int loginIdentifierWindowMinutes)
+        {
+            this.loginIdentifierWindowMinutes = loginIdentifierWindowMinutes;
+        }
+
+        public int getLoginIpMaxAttempts()
+        {
+            return loginIpMaxAttempts;
+        }
+
+        public void setLoginIpMaxAttempts(int loginIpMaxAttempts)
+        {
+            this.loginIpMaxAttempts = loginIpMaxAttempts;
+        }
+
+        public int getLoginIpWindowMinutes()
+        {
+            return loginIpWindowMinutes;
+        }
+
+        public void setLoginIpWindowMinutes(int loginIpWindowMinutes)
+        {
+            this.loginIpWindowMinutes = loginIpWindowMinutes;
+        }
+
+        public int getRegisterMaxPerHour()
+        {
+            return registerMaxPerHour;
+        }
+
+        public void setRegisterMaxPerHour(int registerMaxPerHour)
+        {
+            this.registerMaxPerHour = registerMaxPerHour;
+        }
+
+        public int getRegisterMaxPerDay()
+        {
+            return registerMaxPerDay;
+        }
+
+        public void setRegisterMaxPerDay(int registerMaxPerDay)
+        {
+            this.registerMaxPerDay = registerMaxPerDay;
+        }
+
+        public List<String> getTrustedProxies()
+        {
+            return trustedProxies;
+        }
+
+        public void setTrustedProxies(List<String> trustedProxies)
+        {
+            this.trustedProxies = trustedProxies;
         }
     }
 }

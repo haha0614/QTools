@@ -1,9 +1,9 @@
 package com.qtools.tool.web.controller;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +15,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.qtools.common.annotation.Anonymous;
 import com.qtools.tool.mapper.ToolWebPostMapper;
+import com.qtools.tool.web.support.WebPostFilter;
+import com.qtools.tool.web.support.WebPostFilterFactory;
+import com.qtools.tool.web.support.WebPostRows;
+import com.qtools.tool.web.support.WebOwnerResolver;
 
 /**
  * 内容聚合的收藏 / 观看状态（P6.112）
@@ -44,9 +48,12 @@ public class WebUserItemController
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
 
-    /** 用户端 token 校验（qtools-common 的接口，实现由 qtools-app 提供）；容器里没有时按匿名处理 */
-    @Autowired(required = false)
-    private com.qtools.common.security.IAppTokenVerifier appTokenVerifier;
+    @Autowired
+    private WebPostFilterFactory filterFactory;
+
+    /** 归属键解析：带 Authorization 时必须有效（否则 401），不带时按设备键；不再静默降级匿名 */
+    @Autowired
+    private WebOwnerResolver webOwnerResolver;
 
     /** 收藏 / 看过的 id 列表：{@code GET /api/tool/web/user-flags} */
     @GetMapping("/user-flags")
@@ -54,7 +61,7 @@ public class WebUserItemController
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
             @RequestParam(value = "owner", required = false) String ownerParam)
     {
-        String owner = resolveOwner(authorization, ownerHeader, ownerParam);
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         Map<String, Object> out = new LinkedHashMap<>();
         if (owner == null)
         {
@@ -70,32 +77,44 @@ public class WebUserItemController
     }
 
     /**
-     * 我的收藏 / 浏览记录：{@code GET /api/tool/web/user-items?kind=fav&page=1&size=24}
+     * 我的收藏 / 浏览记录：{@code GET /api/tool/web/user-items?kind=fav&page=1&size=60&…全部筛选参数}
      *
-     * <p>kind=fav 收藏，kind=seen 浏览记录。返回结构和 /posts 一致，前端可以直接复用卡片渲染。</p>
+     * <p>kind=fav 收藏，kind=seen 浏览记录；结果结构和 /posts 一致（tags 数组、封面版本号），
+     * 并应用与列表相同的分类/标签/搜索/类型/段数/方向/日期/黑名单筛选。按收藏/浏览时间倒序。</p>
      */
     @GetMapping("/user-items")
-    public Map<String, Object> userItems(@RequestHeader(value = "Authorization", required = false) String authorization,
+    public Map<String, Object> userItems(HttpServletRequest request,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
             @RequestParam(value = "owner", required = false) String ownerParam,
             @RequestParam(value = "kind", required = false, defaultValue = "fav") String kind,
             @RequestParam(value = "page", required = false, defaultValue = "1") int page,
             @RequestParam(value = "size", required = false, defaultValue = "24") int size)
     {
-        String owner = resolveOwner(authorization, ownerHeader, ownerParam);
+        // 先严格校验：带了失效 Bearer 时直接 401，而不是把旧收藏/浏览记录显示成空或匿名数据
+        webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         String cleanKind = KIND_SEEN.equals(kind) ? KIND_SEEN : KIND_FAV;
         int safePage = page < 1 ? 1 : page;
         int safeSize = size < 1 ? 24 : Math.min(size, 100);
+        WebPostFilter filter = filterFactory.parse(request, authorization, ownerHeader, ownerParam);
+        String owner = filter.getOwnerKey();
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("kind", cleanKind);
+        out.put("page", safePage);
+        out.put("size", safeSize);
         if (owner == null)
         {
             out.put("rows", List.of());
             out.put("total", 0);
             return out;
         }
-        out.put("rows", toolWebPostMapper.selectUserItems(owner, cleanKind, (safePage - 1) * safeSize, safeSize));
-        out.put("total", toolWebPostMapper.countUserItems(owner, cleanKind));
-        out.put("kind", cleanKind);
+        filter.setKind(cleanKind);
+        filter.setOffset((safePage - 1) * safeSize);
+        filter.setLimit(safeSize);
+        List<Map<String, Object>> rows = toolWebPostMapper.selectUserItems(filter);
+        WebPostRows.normalize(rows);
+        out.put("rows", rows);
+        out.put("total", toolWebPostMapper.countUserItems(filter));
         return out;
     }
 
@@ -107,7 +126,7 @@ public class WebUserItemController
             @RequestParam("postId") Long postId,
             @RequestParam(value = "on", required = false, defaultValue = "1") int on)
     {
-        String owner = resolveOwner(authorization, ownerHeader, ownerParam);
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         Map<String, Object> out = new LinkedHashMap<>();
         if (owner == null || postId == null)
         {
@@ -135,7 +154,7 @@ public class WebUserItemController
             @RequestParam(value = "owner", required = false) String ownerParam,
             @RequestParam("postId") Long postId)
     {
-        String owner = resolveOwner(authorization, ownerHeader, ownerParam);
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         if (owner != null && postId != null)
         {
             toolWebPostMapper.addUserItem(owner, postId, KIND_SEEN);
@@ -145,47 +164,4 @@ public class WebUserItemController
         return out;
     }
 
-    /**
-     * 归属键：优先请求头，其次查询参数（无自定义头的场景），
-     * 并拒绝客户端自称账号态（{@code u:} 前缀只能由服务端校验 token 后写入）。
-     */
-    private String resolveOwner(String header, String param)
-    {
-        return resolveOwner(null, header, param);
-    }
-
-    /**
-     * 归属键优先级：{@code Authorization: Bearer <app token>} 有效 → {@code u:<userId>}（账号态，跨设备）；
-     * 否则退回设备键。这样工具里的收藏/浏览记录与个人中心归属同一个人。
-     */
-    private String resolveOwner(String authorization, String header, String param)
-    {
-        if (authorization != null && authorization.startsWith("Bearer ") && appTokenVerifier != null)
-        {
-            try
-            {
-                Long userId = appTokenVerifier.verifyUserId(authorization.substring(7).trim());
-                if (userId != null)
-                {
-                    return "u:" + userId;
-                }
-            }
-            catch (RuntimeException e)
-            {
-                log.debug("token 校验异常，按匿名处理: {}", e.toString());
-            }
-        }
-        String raw = header != null && !header.trim().isEmpty() ? header.trim() : (param == null ? "" : param.trim());
-        if (raw.isEmpty() || raw.startsWith("u:"))
-        {
-            return null;
-        }
-        // 设备键字符集约定 [A-Za-z0-9._-]，超范围直接丢弃，避免脏键写库
-        if (!raw.matches("[A-Za-z0-9._-]{4,64}"))
-        {
-            log.debug("丢弃非法 owner_key: {}", raw);
-            return null;
-        }
-        return raw;
-    }
 }

@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -90,6 +91,30 @@ public class AppAuthController
     public Map<String, Object> sendCode(@RequestBody(required = false) String rawBody)
     {
         return appAuthService.sendCode(parseObject(rawBody));
+    }
+
+    /** 修改自己的昵称（需登录） */
+    @PutMapping("/profile")
+    public Map<String, Object> updateProfile(@RequestBody(required = false) String rawBody,
+            @CurrentAppUser Long userId)
+    {
+        return appAuthService.updateProfile(userId, parseObject(rawBody));
+    }
+
+    /** 修改自己的密码（需登录；保留当前会话，撤销其它会话） */
+    @PostMapping("/change-password")
+    public Map<String, Object> changePassword(@RequestBody(required = false) String rawBody,
+            @CurrentAppUser AppSession session)
+    {
+        return appAuthService.changePassword(session.userId(), session.jti(), parseObject(rawBody));
+    }
+
+    /** 把匿名设备键的收藏 / 浏览 / 标签屏蔽等归属数据合并到当前账号（需登录；幂等） */
+    @PostMapping("/claim")
+    public Map<String, Object> claim(@RequestBody(required = false) String rawBody, @CurrentAppUser Long userId)
+    {
+        Object owner = parseObject(rawBody).get("ownerKey");
+        return appAuthService.claim(userId, owner == null ? null : String.valueOf(owner));
     }
 
     /** 解析 body；缺 body 视为空对象（缺字段由业务层给 400） */

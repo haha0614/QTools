@@ -31,4 +31,13 @@ public interface IAppAuthService
 
     /** 发送验证码（通道关闭时 501） */
     Map<String, Object> sendCode(Map<String, Object> body);
+
+    /** 修改当前用户昵称（返回与 me 相同的用户视图） */
+    Map<String, Object> updateProfile(Long userId, Map<String, Object> body);
+
+    /** 修改密码：校验当前密码，撤销除当前 jti 外的其它会话 */
+    Map<String, Object> changePassword(Long userId, String jti, Map<String, Object> body);
+
+    /** 把匿名设备键（ownerKey）的收藏/浏览/标签屏蔽等数据认领到当前账号 u:<id>（幂等） */
+    Map<String, Object> claim(Long userId, String ownerKey);
 }

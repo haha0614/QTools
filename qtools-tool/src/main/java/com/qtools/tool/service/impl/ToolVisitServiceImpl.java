@@ -10,6 +10,7 @@ import com.qtools.tool.domain.ToolVisit;
 import com.qtools.tool.domain.dto.ToolVisitAddDTO;
 import com.qtools.tool.mapper.ToolVisitMapper;
 import com.qtools.tool.service.IToolVisitService;
+import com.qtools.tool.web.support.WebOwnerResolver;
 
 /**
  * 工具访问埋点 业务层实现
@@ -24,6 +25,9 @@ public class ToolVisitServiceImpl implements IToolVisitService
 
     @Autowired
     private ToolVisitMapper toolVisitMapper;
+
+    @Autowired
+    private WebOwnerResolver webOwnerResolver;
 
     /**
      * 记录一次工具访问埋点：tool_id / ip / user_agent / create_time
@@ -40,6 +44,9 @@ public class ToolVisitServiceImpl implements IToolVisitService
         toolVisit.setIp(IpUtils.getIpAddr(request));
         toolVisit.setUserAgent(StringUtils.substring(request.getHeader("User-Agent"), 0, USER_AGENT_MAX_LENGTH));
         toolVisit.setCreateTime(DateUtils.getNowDate());
+        // 宽松解析：有效 Bearer → u:<id>；无 token 或 token 失效 → 设备键；两者都无 → null（老行为）
+        toolVisit.setOwnerKey(webOwnerResolver.resolve(request.getHeader("Authorization"),
+                request.getHeader("X-Ms-Owner"), null));
         return toolVisitMapper.insertToolVisit(toolVisit);
     }
 }

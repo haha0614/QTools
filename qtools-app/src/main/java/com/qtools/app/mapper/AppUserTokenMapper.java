@@ -16,8 +16,8 @@ public interface AppUserTokenMapper
     /** 记录一次登录会话 */
     int insert(AppUserToken token);
 
-    /** 该 jti 是否仍然有效（未撤销且未过期） */
-    int countValidJti(@Param("jti") String jti);
+    /** 该 jti 是否仍然有效（未撤销且未过期，且属于该用户） */
+    int countValidJti(@Param("jti") String jti, @Param("userId") Long userId);
 
     /** 撤销该 jti（幂等） */
     int revoke(@Param("jti") String jti);
@@ -25,6 +25,15 @@ public interface AppUserTokenMapper
     /** 撤销该账号的全部会话（重置密码 / 封禁时强制下线，P5.81） */
     int revokeAllByUser(@Param("userId") Long userId);
 
+    /** 撤销该账号除 keepJti 之外的全部会话（用户自助改密码时保留当前会话） */
+    int revokeOthersByUser(@Param("userId") Long userId, @Param("keepJti") String keepJti);
+
     /** 删除该账号的全部会话行（真删除账号前级联清理，P5.81） */
     int deleteByUser(@Param("userId") Long userId);
+
+    /** 清理已过期的会话行（定时任务） */
+    int deleteExpired();
+
+    /** 清理所属账号已不存在的孤儿会话行（定时任务） */
+    int deleteOrphans();
 }

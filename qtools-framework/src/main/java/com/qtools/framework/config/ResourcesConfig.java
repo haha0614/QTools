@@ -2,6 +2,7 @@ package com.qtools.framework.config;
 
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.CacheControl;
@@ -25,6 +26,10 @@ public class ResourcesConfig implements WebMvcConfigurer
 {
     @Autowired
     private RepeatSubmitInterceptor repeatSubmitInterceptor;
+
+    /** 允许跨域访问的来源白名单（逗号分隔，完整 scheme+host[+port]）；默认只放本机入口 */
+    @Value("${qtools.cors.allowed-origins:http://127.0.0.1,http://localhost,https://127.0.0.1,https://localhost}")
+    private String allowedOrigins;
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry)
@@ -55,8 +60,18 @@ public class ResourcesConfig implements WebMvcConfigurer
     public CorsFilter corsFilter()
     {
         CorsConfiguration config = new CorsConfiguration();
-        // 设置访问源地址
-        config.addAllowedOriginPattern("*");
+        // 设置访问源地址：精确白名单（不再回显任意 Origin）；Bearer token 存于 localStorage，不能给任意站点读响应
+        if (allowedOrigins != null)
+        {
+            for (String part : allowedOrigins.split(","))
+            {
+                String origin = part.trim();
+                if (!origin.isEmpty())
+                {
+                    config.addAllowedOrigin(origin);
+                }
+            }
+        }
         // 设置访问源请求头
         config.addAllowedHeader("*");
         // 设置访问源请求方法

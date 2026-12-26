@@ -78,7 +78,7 @@ public class WebSubtitleController
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
-        String ownerKey = ownerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = ownerResolver.resolveStrict(authorization, ownerHeader, null);
         if (ownerKey == null)
         {
             return forbid("缺少归属标识（X-Ms-Owner），无法确认这条字幕属于你");
@@ -120,7 +120,7 @@ public class WebSubtitleController
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader)
     {
-        String ownerKey = ownerResolver.resolve(authorization, ownerHeader, null);
+        String ownerKey = ownerResolver.resolveStrict(authorization, ownerHeader, null);
         if (ownerKey == null)
         {
             return forbid("缺少归属标识（X-Ms-Owner），无法确认这条字幕属于你");

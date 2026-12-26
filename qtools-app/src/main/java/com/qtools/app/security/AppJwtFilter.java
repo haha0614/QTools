@@ -2,6 +2,7 @@ package com.qtools.app.security;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -59,10 +60,14 @@ public class AppJwtFilter extends OncePerRequestFilter
     /** 审核状态判定（pending / rejected 一律拒绝，P5.79） */
     private final AppUserGuard appUserGuard;
 
-    public AppJwtFilter(AppJwtService appJwtService, AppUserGuard appUserGuard)
+    /** 允许回显跨域头的 Origin 白名单（与 framework 的 CORS 配置同源） */
+    private final List<String> allowedOrigins;
+
+    public AppJwtFilter(AppJwtService appJwtService, AppUserGuard appUserGuard, List<String> allowedOrigins)
     {
         this.appJwtService = appJwtService;
         this.appUserGuard = appUserGuard;
+        this.allowedOrigins = allowedOrigins == null ? List.of() : allowedOrigins;
     }
 
     @Override
@@ -165,20 +170,20 @@ public class AppJwtFilter extends OncePerRequestFilter
      * <p>刻意不用 401：401 会让前端的「会话失效」钩子清掉 token —— 这是账号状态问题，
      * 不是会话过期，清 token 会把「请去等审核」误导成「重新登录」。</p>
      */
-    private static void rejected(HttpServletRequest request, HttpServletResponse response, String message)
+    private void rejected(HttpServletRequest request, HttpServletResponse response, String message)
             throws IOException
     {
         writeJson(request, response, HttpServletResponse.SC_FORBIDDEN,
                 "{\"error\":\"" + escape(message) + "\"}");
     }
 
-    private static void unauthorized(HttpServletRequest request, HttpServletResponse response) throws IOException
+    private void unauthorized(HttpServletRequest request, HttpServletResponse response) throws IOException
     {
         writeJson(request, response, HttpServletResponse.SC_UNAUTHORIZED, UNAUTHORIZED_BODY);
     }
 
     /** 过滤器直出 JSON（含跨域头）：本过滤器跑在 framework 的 CorsFilter 之前 */
-    private static void writeJson(HttpServletRequest request, HttpServletResponse response, int status, String json)
+    private void writeJson(HttpServletRequest request, HttpServletResponse response, int status, String json)
             throws IOException
     {
         response.setStatus(status);
@@ -187,7 +192,7 @@ public class AppJwtFilter extends OncePerRequestFilter
         response.setHeader("Cache-Control", "no-store");
         // 本过滤器跑在 framework 的 CorsFilter 之前，错误响应需要自己补上跨域头，否则浏览器只能看到 CORS 错误
         String origin = request.getHeader("Origin");
-        if (origin != null && !origin.isEmpty())
+        if (origin != null && !origin.isEmpty() && originAllowed(origin))
         {
             response.setHeader("Access-Control-Allow-Origin", origin);
             response.setHeader("Vary", "Origin");
@@ -196,6 +201,19 @@ public class AppJwtFilter extends OncePerRequestFilter
         response.setContentLength(body.length);
         response.getOutputStream().write(body);
         response.flushBuffer();
+    }
+
+    /** 只回显白名单内的 Origin，避免任意站点读走错误响应 */
+    private boolean originAllowed(String origin)
+    {
+        for (String item : allowedOrigins)
+        {
+            if (item != null && item.trim().equalsIgnoreCase(origin))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 最小 JSON 字符串转义（文案里可能带审核备注） */

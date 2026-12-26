@@ -86,10 +86,25 @@ qtools:
     # 预留：验证码通道总开关（false 时 /api/app/auth/code 与 /bind/** 一律 501）
     code:
       enabled: false
-    # 登录失败限流：同 IP + 标识，窗口内最多失败次数，超出 429
+    # 登录失败限流（三维度）：IP+标识 5 次/10 分钟；仅标识 20 次/10 分钟（防换 IP 撞同一账号）；
+    # 仅 IP 30 次/10 分钟（防单 IP 换标识撞库）。注册限流按同 IP 成功注册数计：3 次/小时、10 次/天。
+    # trustedProxies：只有直连来源在这些地址里时才取 X-Forwarded-For 的最后一个地址；直连 8080 一律用 RemoteAddr。
     security:
       loginMaxAttempts: 5
       loginWindowMinutes: 10
+      loginIdentifierMaxAttempts: 20
+      loginIdentifierWindowMinutes: 10
+      loginIpMaxAttempts: 30
+      loginIpWindowMinutes: 10
+      registerMaxPerHour: 3
+      registerMaxPerDay: 10
+      trustedProxies:
+        - 127.0.0.1
+        - ::1
+        - 0:0:0:0:0:0:0:1
+  # 跨域来源白名单（完整 scheme+host[+port]，逗号分隔）；后台管理端与用户端接口共用
+  cors:
+    allowed-origins: http://127.0.0.1,http://localhost,https://127.0.0.1,https://localhost
   # 静态托管（M4-A：8080 单端口同时提供用户端 SPA + 管理端 SPA + 已有 API）
   web:
     # 用户端 SPA 构建产物（QTools-C：npm run build）

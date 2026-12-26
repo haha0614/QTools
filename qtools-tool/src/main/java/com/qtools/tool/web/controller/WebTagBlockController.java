@@ -17,8 +17,9 @@ import com.qtools.tool.web.support.WebOwnerResolver;
 /**
  * 标签黑名单（P6.114）
  *
- * <p>被屏蔽的标签在列表、计数、标签云三处同时生效（服务端过滤），而不是前端过滤——
- * 否则分页条数和"还有多少"都会失真。</p>
+ * <p>被屏蔽的标签在列表、facets 计数（分类/方向/日期/总数）、标签云与 /tags 搜索、
+ * 日期定位、月历计数、收藏/浏览记录中全部由服务端统一过滤（postConditions / blockTagFilter
+ * 片段复用），而不是前端过滤——否则分页条数和"还有多少"都会失真。</p>
  *
  * @author qtools
  */
@@ -39,7 +40,7 @@ public class WebTagBlockController
             @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
             @RequestParam(value = "owner", required = false) String ownerParam)
     {
-        String owner = webOwnerResolver.resolve(authorization, ownerHeader, ownerParam);
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("tags", owner == null ? List.of() : toolWebPostMapper.selectBlockedTags(owner));
         return out;
@@ -53,7 +54,7 @@ public class WebTagBlockController
             @RequestParam("tag") String tag,
             @RequestParam(value = "on", required = false, defaultValue = "1") int on)
     {
-        String owner = webOwnerResolver.resolve(authorization, ownerHeader, ownerParam);
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
         Map<String, Object> out = new LinkedHashMap<>();
         String cleanTag = tag == null ? "" : tag.trim();
         if (owner == null || cleanTag.isEmpty() || cleanTag.length() > 64)

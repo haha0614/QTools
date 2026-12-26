@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,10 +28,10 @@ import com.qtools.app.mapper.AppUserTokenMapper;
 import com.qtools.app.mapper.AppVerifyCodeMapper;
 import com.qtools.app.security.AppJwtService;
 import com.qtools.app.security.AppUserGuard;
+import com.qtools.app.security.ClientIpResolver;
 import com.qtools.app.security.LoginAttemptGuard;
 import com.qtools.app.service.IAppAuthService;
 import com.qtools.common.security.IAppRoleResolver;
-import com.qtools.common.utils.ip.IpUtils;
 
 /**
  * 用户端账号 业务实现
@@ -59,6 +60,9 @@ public class AppAuthServiceImpl implements IAppAuthService
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}$");
 
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
+
+    /** 设备归属键（匿名设备 UUID/随机串）；冒号开头（如 u:20）不属于可认领范围 */
+    private static final Pattern DEVICE_OWNER_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{4,64}$");
 
     private static final int PASSWORD_MIN = 8;
 
@@ -109,6 +113,14 @@ public class AppAuthServiceImpl implements IAppAuthService
     @Autowired
     private AppUserGuard appUserGuard;
 
+    /** 真实客户端 IP：只信任受信代理追加的 X-Forwarded-For，不信任客户端自造头 */
+    @Autowired
+    private ClientIpResolver clientIpResolver;
+
+    /** 仅用于认领匿名设备数据时的跨表合并（tool_web_user_item 等属于工具站表，无 app 模块 mapper） */
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     // ------------------------------------------------------------------ 注册
 
     @Override
@@ -124,6 +136,11 @@ public class AppAuthServiceImpl implements IAppAuthService
         if (text(body.get("email")) != null || text(body.get("phone")) != null)
         {
             throw AppException.notImplemented("邮箱/手机号注册尚未启用，请使用用户名注册");
+        }
+        String ip = clientIpResolver.resolve(request);
+        if (loginAttemptGuard.isRegistrationBlocked(ip))
+        {
+            throw AppException.tooManyRequests("注册过于频繁，请稍后再试");
         }
         if (username == null || !USERNAME_PATTERN.matcher(username).matches())
         {
@@ -150,7 +167,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         user.setPasswordHash(passwordEncoder.encode(password));
         // P5.79：注册一律先进待审核队列（邀请码已于 2026-11-30 取消，不再作为放行条件）
         user.setStatus(AppUserGuard.STATUS_PENDING);
-        user.setRegisterIp(trim(IpUtils.getIpAddr(request), 64));
+        user.setRegisterIp(trim(ip, 64));
         try
         {
             appUserMapper.insert(user);
@@ -167,6 +184,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         identity.setIdentifier(username);
         identity.setVerified(1);
         appUserIdentityMapper.insert(identity);
+        loginAttemptGuard.recordRegistration(ip);
 
         log.info("用户端注册成功（待审核） userId={} username={} ip={}", user.getId(), username,
                 user.getRegisterIp());
@@ -194,9 +212,8 @@ public class AppAuthServiceImpl implements IAppAuthService
         {
             throw AppException.badRequest("用户名或密码不合法");
         }
-        String ip = IpUtils.getIpAddr(request);
-        String attemptKey = LoginAttemptGuard.key(ip, identifier);
-        if (loginAttemptGuard.isBlocked(attemptKey))
+        String ip = clientIpResolver.resolve(request);
+        if (loginAttemptGuard.isBlocked(ip, identifier))
         {
             throw AppException.tooManyRequests("登录失败次数过多，请稍后再试");
         }
@@ -226,7 +243,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         if (user == null || user.getPasswordHash() == null
                 || !passwordEncoder.matches(password, user.getPasswordHash()))
         {
-            loginAttemptGuard.recordFailure(attemptKey);
+            loginAttemptGuard.recordFailure(ip, identifier);
             log.warn("用户端登录失败 identifier={} ip={}", identifier, ip);
             throw AppException.unauthorized(LOGIN_FAILED);
         }
@@ -236,7 +253,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         {
             // 不算一次「密码错误」：密码是对的，只是账号没过审核。记失败会让待审核用户
             // 反复尝试后被 429「登录失败次数过多」盖住真正的「待审核」文案。
-            loginAttemptGuard.reset(attemptKey);
+            loginAttemptGuard.reset(ip, identifier);
             log.info("用户端登录被审核状态拒绝 userId={} status={} ip={}", user.getId(), user.getStatus(), ip);
             throw new AppException(403, blocked);
         }
@@ -250,7 +267,7 @@ public class AppAuthServiceImpl implements IAppAuthService
         token.setExpiresAt(issued.getExpiresAt());
         appUserTokenMapper.insert(token);
         appUserMapper.updateLastLogin(user.getId());
-        loginAttemptGuard.reset(attemptKey);
+        loginAttemptGuard.reset(ip, identifier);
 
         log.info("用户端登录成功 userId={} username={} ip={}", user.getId(), user.getUsername(), ip);
 
@@ -303,6 +320,116 @@ public class AppAuthServiceImpl implements IAppAuthService
         result.put("identities", identities);
         result.put("createdAt", format(user.getCreatedAt()));
         result.put("lastLoginAt", format(user.getLastLoginAt()));
+        return result;
+    }
+
+    // ------------------------------------------------------------------ 个人资料 / 修改密码 / 认领设备数据
+
+    @Override
+    public Map<String, Object> updateProfile(Long userId, Map<String, Object> body)
+    {
+        AppUser user = appUserMapper.selectById(userId);
+        if (user == null)
+        {
+            throw AppException.unauthorized("账号不存在或已停用");
+        }
+        String nickname = text(body.get("nickname"));
+        if (nickname == null)
+        {
+            throw AppException.badRequest("昵称不能为空");
+        }
+        if (nickname.length() > NICKNAME_MAX)
+        {
+            throw AppException.badRequest("昵称最长 " + NICKNAME_MAX + " 个字符");
+        }
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put("id", userId);
+        patch.put("setNickname", true);
+        patch.put("nickname", nickname);
+        appUserMapper.updateProfile(patch);
+        log.info("用户端修改昵称 userId={}", userId);
+        return me(userId);
+    }
+
+    @Override
+    public Map<String, Object> changePassword(Long userId, String jti, Map<String, Object> body)
+    {
+        String oldPassword = text(body.get("oldPassword"));
+        String newPassword = text(body.get("newPassword"));
+        if (oldPassword == null || newPassword == null)
+        {
+            throw AppException.badRequest("当前密码和新密码不能为空");
+        }
+        AppUser user = appUserMapper.selectById(userId);
+        if (user == null)
+        {
+            throw AppException.unauthorized("账号不存在或已停用");
+        }
+        if (user.getPasswordHash() == null || !passwordEncoder.matches(oldPassword, user.getPasswordHash()))
+        {
+            throw AppException.badRequest("当前密码不正确");
+        }
+        if (oldPassword.equals(newPassword))
+        {
+            throw AppException.badRequest("新密码不能与当前密码相同");
+        }
+        checkPasswordStrength(newPassword);
+        appUserMapper.updatePassword(userId, passwordEncoder.encode(newPassword));
+        int revoked = appUserTokenMapper.revokeOthersByUser(userId, jti);
+        log.info("用户端修改密码 userId={} 撤销其它会话={}", userId, revoked);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("sessionsRevoked", revoked);
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> claim(Long userId, String ownerKey)
+    {
+        String device = trim(ownerKey, 256);
+        if (device == null || !DEVICE_OWNER_PATTERN.matcher(device).matches())
+        {
+            throw AppException.badRequest("设备标识不合法");
+        }
+        String target = "u:" + userId;
+        int userItems = jdbcTemplate.update(
+                "insert ignore into tool_web_user_item (owner_key, post_id, kind, created_at) "
+                        + "select ?, post_id, kind, created_at from tool_web_user_item where owner_key = ?",
+                target, device);
+        jdbcTemplate.update("delete from tool_web_user_item where owner_key = ?", device);
+
+        int tagBlocks = jdbcTemplate.update(
+                "insert ignore into tool_web_tag_block (owner_key, tag, created_at) "
+                        + "select ?, tag, created_at from tool_web_tag_block where owner_key = ?",
+                target, device);
+        jdbcTemplate.update("delete from tool_web_tag_block where owner_key = ?", device);
+
+        int downloads = jdbcTemplate.update("update tool_web_download set owner_key = ? where owner_key = ?", target,
+                device);
+        int subtitles = jdbcTemplate.update("update tool_web_subtitle set owner_key = ? where owner_key = ?", target,
+                device);
+        int toolFavorites = jdbcTemplate.update(
+                "insert ignore into tool_favorite (owner_key, tool_id, created_at) "
+                        + "select ?, tool_id, created_at from tool_favorite where owner_key = ?",
+                target, device);
+        jdbcTemplate.update("delete from tool_favorite where owner_key = ?", device);
+        int toolVisits = jdbcTemplate.update("update tool_visit set owner_key = ? where owner_key = ?", target, device);
+        log.info("用户端认领设备数据 userId={} 合并 收藏/浏览={} 标签屏蔽={} 下载={} 字幕={} 工具收藏={} 工具访问={}",
+                userId, userItems, tagBlocks, downloads, subtitles, toolFavorites, toolVisits);
+
+        Map<String, Object> merged = new LinkedHashMap<>();
+        merged.put("userItems", userItems);
+        merged.put("tagBlocks", tagBlocks);
+        merged.put("downloads", downloads);
+        merged.put("subtitles", subtitles);
+        merged.put("toolFavorites", toolFavorites);
+        merged.put("toolVisits", toolVisits);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("claimed", true);
+        result.put("ownerKey", target);
+        result.put("userId", userId);
+        result.put("merged", merged);
         return result;
     }
 
