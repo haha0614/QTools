@@ -28,8 +28,7 @@ public class AppUser
     /**
      * 角色（P5.89，两档）：{@code user} 普通用户 / {@code owner} 站长
      *
-     * <p>站长拿站端 full 权限（无视 {@code media.userEditing} 三档，闸门只此一处：
-     * {@code MediaEditPolicyServiceImpl#requireWritable()}）。列 NOT NULL DEFAULT 'user'，
+     * <p>站长拿站端 full 权限（闸门只认这一列）。列 NOT NULL DEFAULT 'user'，
      * 因此这里理论上不会为 null；迁移前的老行由 DDL 默认值兜住。</p>
      */
     private String role;
@@ -268,4 +267,3 @@ public class AppUser
         this.updatedAt = updatedAt;
     }
 }
-

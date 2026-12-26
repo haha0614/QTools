@@ -162,33 +162,5 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         from app_user
     </select>
 
-    <select id="countTable" resultType="int">
-        select count(1) from information_schema.tables
-        where table_schema = database() and table_name = #{tableName}
-    </select>
-
-    <select id="selectFavoriteCounts" resultType="java.util.LinkedHashMap">
-        select o.user_id as userId, count(f.id) as cnt
-        from media_owner o
-        join media_favorite f on f.owner_key = o.owner_key
-        where o.user_id in
-        <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
-        group by o.user_id
-    </select>
-
-    <select id="selectPlaylistCounts" resultType="java.util.LinkedHashMap">
-        select o.user_id as userId, count(p.id) as cnt
-        from media_owner o
-        join media_playlist p on p.owner_key = o.owner_key
-        where o.user_id in
-        <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
-        group by o.user_id
-    </select>
-
-    <update id="clearOwnerBinding">
-        update media_owner set user_id = null where user_id = #{userId}
-    </update>
-
 </mapper>
-
 

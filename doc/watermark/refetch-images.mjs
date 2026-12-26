@@ -2,6 +2,7 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 import { rows, sql } from '../lib/db.mjs';
+import { downloadCover, sniffImage } from './lib/collect.mjs';
 
 const C = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find((p) => { try { return fs.existsSync(p); } catch { return false; } });
 const WEBROOT = process.env.QTOOLS_WEBROOT || path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../../data/media/web');
@@ -283,17 +284,20 @@ for (const row of posts) {
     //    抓下来是乱码）。所以正确做法是从 DOM 取 data URI 再解码落盘。
     // 真正的帖图在 div.post-content 里；页面顶部/底部的 img#article-*-banner-* 是站点广告位
     // （alt 是"在线约炮/PG官方"之类），必须靠容器边界排除。
+    // 只认正文 .post-content 里的图。旧图是 data URI；现在源站改成懒加载：DOM src 是
+    // blob: 或 /usr/plugins/tbxw/zw.png 占位，真实地址在 z-image-loader-url 等属性里。
+    // 不能扫全页——页面顶部/底部广告图也带 upload_01 地址。
     const picked = await p.evaluate(() => {
       const out = [];
-      const inline = (el) => { const s = el.getAttribute('src') || ''; return s.startsWith('data:image/') && s.length > 20000; };
-      for (const el of document.querySelectorAll('.post-content img')) if (inline(el)) out.push({ key: '', src: el.getAttribute('src') });
-      if (!out.length) {
-        for (const el of document.querySelectorAll('img')) {
-          const src = el.getAttribute('src') || '';
-          let key = '';
-          for (const a of el.attributes) if (a.value.indexOf('upload_01') >= 0) key = a.value;
-          if (key || (/^https?:/.test(src) && src.indexOf('upload_01') >= 0)) out.push({ key, src });
+      for (const el of document.querySelectorAll('.post-content img')) {
+        const src = el.getAttribute('src') || '';
+        if (src.startsWith('data:image/') && src.length > 20000) { out.push({ src }); continue; }
+        let real = '';
+        for (const name of ['z-image-loader-url', 'data-src', 'data-original', 'data-lazy-src', 'src']) {
+          const v = (el.getAttribute(name) || '').trim();
+          if (/^https?:\/\//i.test(v) && !/\/usr\//i.test(v)) { real = v; break; }
         }
+        if (real) out.push({ src: real });
       }
       return out;
     });
@@ -301,7 +305,7 @@ for (const row of posts) {
     const dir = path.join(WEBROOT, row.sid);
     const local = [];
     if (picked.length) {
-      fs.mkdirSync(dir, { recursive: true });
+      if (!DRY && !SKIP_IMAGES) fs.mkdirSync(dir, { recursive: true });
       for (let n = 0; n < picked.length; n++) {
         const it = picked[n];
         const file = 'p' + (n + 1) + '.jpg';
@@ -313,9 +317,23 @@ for (const row of posts) {
           const exists = fs.existsSync(dst) && fs.statSync(dst).size === buf.length;
           if (!DRY && !SKIP_IMAGES && !exists) fs.writeFileSync(dst, buf);
           // 跳过图片时不记录本地路径，免得详情页引用到不存在的文件
-          if (!SKIP_IMAGES) local.push('/web/' + row.sid + '/' + file);
+          if (!SKIP_IMAGES && (DRY || exists || fs.existsSync(dst))) local.push('/web/' + row.sid + '/' + file);
         } else {
-          local.push(it.src);
+          // 源站真实地址（加密图床）：下载、解密成浏览器能显示的图片再落本地。
+          // SKIP_IMAGES 时只计 picked.length，绝不写 blob:/占位地址到 content。
+          if (!SKIP_IMAGES) {
+            if (DRY) { local.push('/web/' + row.sid + '/' + file); continue; }
+            try {
+              const have = fs.existsSync(dst) && fs.statSync(dst).size > 2000 && sniffImage(fs.readFileSync(dst));
+              if (!have) {
+                const r = await downloadCover(it.src, dst, { tries: 3, minBytes: 2000, referer: '' });
+                if (!r.written) { console.log('  img small', row.sid, n + 1, r.bytes); continue; }
+              }
+              local.push('/web/' + row.sid + '/' + file);
+            } catch (e) {
+              console.log('  img fail', row.sid, n + 1, String(e.message).slice(0, 80));
+            }
+          }
         }
       }
     }
@@ -443,9 +461,11 @@ for (const row of posts) {
       // 详情页据此判断"这条应该有图但本地没有"，用户点开时再补抓
       // 方向：优先用视频比例（video_ratios 由 ffprobe 写），没有就退到图集第一张的尺寸
       const firstRatio = (videoUrls.length ? String(meta.videoRatio || '') : '');
+      let firstBuf = null;
+      try { const f = path.join(dir, 'p1.jpg'); if (!SKIP_IMAGES && fs.existsSync(f)) firstBuf = fs.readFileSync(f); } catch (e) { /* 用不到方向也能写 */ }
       const dim = firstRatio && /^\d+\/\d+$/.test(firstRatio)
         ? firstRatio.split('/').map(Number)
-        : (/^data:image\//.test((picked[0] && picked[0].src) || '') ? jpegDims(Buffer.from(String(picked[0].src).slice(String(picked[0].src).indexOf(',') + 1), 'base64')) : null);
+        : (firstBuf ? jpegDims(firstBuf) : (/^data:image\//.test((picked[0] && picked[0].src) || '') ? jpegDims(Buffer.from(String(picked[0].src).slice(String(picked[0].src).indexOf(',') + 1), 'base64')) : null));
       const orientationSql = dim && dim[0] > 0 && dim[1] > 0
         ? ", orientation=case when orientation is null then '" + (dim[0] >= dim[1] ? 'l' : 'p') + "' else orientation end"
         : '';
@@ -461,7 +481,6 @@ for (const row of posts) {
         + (videoUrl ? ", video_url='" + videoUrl.replace(/'/g, "''") + "'"
             + ", video_urls='" + JSON.stringify(videoUrls).replace(/\\/g, '\\\\').replace(/'/g, "''") + "'"
             + ", video_count=" + videoUrls.length + ", has_video=1" : '')
-        + (local.length ? ", cover=case when cover is null or cover='' then '" + local[0] + "' else cover end" : '')
         + ' where id=' + row.id + ';');
     }
     okCount++; imgTotal += local.length;

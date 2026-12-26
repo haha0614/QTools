@@ -22,7 +22,7 @@ import com.qtools.common.security.IAppTokenVerifier;
  * <ol>
  *   <li><b>读 request attribute</b>（{@code /api/app/**}）：{@code AppJwtFilter} 已经验过签、查过会话表，
  *       把 id / jti 写在 {@link AppRequestAttributes} 上，这里只取——零查询、零验签；</li>
- *   <li><b>回落自验</b>（其它路径，例如 {@code /api/media/**}）：自己拆 {@code Authorization: Bearer}，
+ *   <li><b>回落自验</b>（不走 {@code AppJwtFilter} 的其它接口）：自己拆 {@code Authorization: Bearer}，
  *       交给 {@link IAppTokenVerifier} 验（common 的 SPI，qtools-app 是唯一实现）。这条路径不复制任何
  *       密钥 / claim 逻辑，验签仍然只有 {@code AppJwtService} 一处；且拿不到 jti。</li>
  * </ol>
@@ -43,7 +43,7 @@ public class CurrentAppUserArgumentResolver implements HandlerMethodArgumentReso
     /** 允许注入的类型白名单（其余一律报错） */
     private static final String SUPPORTED_TYPES = "Long/long、AppSession、AppUserProfile";
 
-    /** 用 ObjectProvider 是为了容忍「没装 qtools-app」的场景（单模块测试 / 只装媒体模块） */
+    /** 用 ObjectProvider 是为了容忍「没装 qtools-app」的场景（单模块测试） */
     private final ObjectProvider<IAppTokenVerifier> appTokenVerifier;
 
     public CurrentAppUserArgumentResolver(ObjectProvider<IAppTokenVerifier> appTokenVerifier)

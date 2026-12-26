@@ -66,7 +66,7 @@ public interface AppUserMapper
     int updateBan(@Param("id") Long id, @Param("banned") boolean banned,
             @Param("bannedReason") String bannedReason, @Param("bannedAt") LocalDateTime bannedAt);
 
-    /** 真删除（会话 / 身份 / 媒体绑定由 service 先级联清掉） */
+    /** 真删除（会话 / 身份由 service 先级联清掉） */
     int deleteById(@Param("id") Long id);
 
     /**
@@ -86,17 +86,6 @@ public interface AppUserMapper
     /** 管理端顶部统计（一次查询拿全：total / pending / approved / rejected / banned / newToday / activeRecently） */
     Map<String, Object> selectStats();
 
-    /** 某张表是否在本库（用户管理里的收藏数 / 播放列表数是读媒体表的可选增强） */
-    int countTable(@Param("tableName") String tableName);
-
-    /** 一页账号的收藏数：[{userId, cnt}] */
-    List<Map<String, Object>> selectFavoriteCounts(@Param("userIds") List<Long> userIds);
-
-    /** 一页账号的播放列表数：[{userId, cnt}] */
-    List<Map<String, Object>> selectPlaylistCounts(@Param("userIds") List<Long> userIds);
-
-    /** 删除账号前解绑媒体所有权（media_owner.user_id -> NULL，避免留下指向不存在账号的绑定） */
-    int clearOwnerBinding(@Param("userId") Long userId);
     /** P6.26：设置账号的可见内容上限（general/guidance/restricted） */
     int updateMaxRating(@Param("id") Long id, @Param("maxRating") String maxRating);
 }

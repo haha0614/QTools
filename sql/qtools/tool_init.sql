@@ -40,13 +40,12 @@ create table if not exists tool_visit (
 ) engine=innodb auto_increment=1 default charset=utf8mb4 collate=utf8mb4_general_ci comment = '工具访问埋点表';
 
 -- ----------------------------
--- 3、工具信息初始化数据（id 固定 1/2/3/4，与前端兜底常量一致）
+-- 3、工具信息初始化数据（id 固定 1/2/3，与前端兜底常量一致）
 -- ----------------------------
 insert into tool_info (id, tool_name, tool_desc, tool_route, icon, sort, status, create_time, update_time) values
 (1, 'JSON格式化工具', 'JSON格式化、压缩、语法校验', '/tool/json',       'Document', 1, '0', now(), now()),
 (2, '文本字数统计',   '统计汉字、字符、行数，可清除空格', '/tool/text-count', 'EditPen',  2, '0', now(), now()),
-(3, '随机密码生成',   '自定义长度，支持大小写、数字、符号', '/tool/pwd-gen',  'Key',      3, '0', now(), now()),
-  (4, '媒体站',         '视频与图片库：卡片墙、相册分组、收藏与断点续播', '/media', 'VideoCamera', 100, '0', now(), now())
+ (3, '随机密码生成',   '自定义长度，支持大小写、数字、符号', '/tool/pwd-gen',  'Key',      3, '0', now(), now())
 on duplicate key update
   tool_name   = values(tool_name),
   tool_desc   = values(tool_desc),

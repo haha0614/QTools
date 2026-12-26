@@ -34,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.qtools.common.annotation.Anonymous;
 import com.qtools.tool.mapper.ToolWebPostMapper;
+import com.qtools.tool.web.service.WebResignService;
 
 /**
  * 「内容聚合」的播放代理（P6.111）
@@ -74,30 +75,6 @@ public class WebPlayController
     /** 每个条目最近一次播放列表里出现过的域名，用于校验 part 的 u 参数 */
     private final Map<Long, PlaylistCache> playlistCache = new ConcurrentHashMap<>();
 
-    /**
-     * 重签时顺带学到的「源站这一帖现在一共几段」。
-     *
-     * <p>用来把「第 N 段源站已下架」判成 410：库里数组还留着这一段，但源站页面只给 K 段（K&lt;=N），
-     * 重签多少次都还是 K 段 —— 不给结论的话前端要白重试 9 次约 55 秒，而且用户会以为站点坏了。
-     * 只信 30 分钟：源站会补段，一次判死会把能恢复的段封在 410 里。</p>
-     */
-    private static final long FRESH_TTL_MS = 30 * 60 * 1000L;
-    private static final Map<Long, FreshSegments> FRESH_SEGMENTS = new ConcurrentHashMap<>();
-
-    private static final class FreshSegments
-    {
-        final int count;
-        final long at;
-
-        FreshSegments(int count, long at)
-        {
-            this.count = count;
-            this.at = at;
-        }
-    }
-    /** 正在后台重签的帖子（避免同一帖子并发开多个浏览器） */
-    private final java.util.Set<Long> resignInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NORMAL)
@@ -105,6 +82,9 @@ public class WebPlayController
 
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
+
+    @Autowired
+    private WebResignService webResignService;
 
     /**
      * 触发一轮抓取：{@code POST /api/tool/web/refresh?quick=1}
@@ -235,11 +215,11 @@ public class WebPlayController
             @RequestParam(value = "asr", required = false) String asr)
     {
         // 重签已经证明「源站这一帖只有 fresh 段」时，第 fresh 段以后的请求不该再走
-        // 「过期 → 502 → 后台重签」：重签结果不会变，前端却要白等 9 次约 55 秒。
+        // 「过期 → 重签重试」：重签结果不会变，前端却要白等 9 次约 55 秒。
         // 给一个可识别的 410，前端据此立刻停重试并说清原因。
         if (index > 0)
         {
-            int fresh = freshSegments(id);
+            int fresh = webResignService.freshSegments(id);
             if (fresh >= 0 && index >= fresh)
             {
                 log.info("该段源站已下架 id={} index={} 源站现共{}段", id, index, fresh);
@@ -247,14 +227,16 @@ public class WebPlayController
             }
         }
         String videoUrl = toolWebPostMapper.selectVideoUrl(id, index);
+        boolean justResigned = false;
         // 历史数据里出现过被写坏的地址（例如只剩 "]}")：这种直接重签，别丢给 HTTP 客户端抛异常
         if (videoUrl != null && (videoUrl.length() < 20 || !videoUrl.startsWith("http")))
         {
             log.info("播放地址异常 id={} index={} url={}", id, index, videoUrl);
-            String fixed = resign(id, index);
+            String fixed = webResignService.resign(id, index);
             if (fixed != null)
             {
                 videoUrl = fixed;
+                justResigned = true;
             }
         }
         if (videoUrl == null || videoUrl.isEmpty() || !videoUrl.startsWith("http"))
@@ -266,14 +248,25 @@ public class WebPlayController
             HttpResponse<byte[]> resp = http.send(request(videoUrl), HttpResponse.BodyHandlers.ofByteArray());
             if (resp.statusCode() != 200)
             {
-                // 签名多半过期了（源站 CDN 对 auth_key 有时间窗）。重签要真浏览器，
-                // 由本地 sidecar 代劳，拿到新地址后回写并重试一次。
-                log.info("播放列表失效 id={} status={}，后台重签并快速返回", id, resp.statusCode());
-                // 重签要开真浏览器，慢且可能排队；播放器等不起。
-                // 这里立刻返回 502（前端提示"源站地址过期，正在重新签名"），
-                // 同时后台异步重签，用户等几秒再点播放就好了。
-                resignAsync(id, index);
-                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new byte[0]);
+                // 签名多半过期了（源站 CDN 对 auth_key 有时间窗）。sidecar 已改纯 HTTP 快路径
+                // （典型 0.3~1.5s，失败才回退浏览器），在同一次请求里同步重签并重试一次，
+                // 播放器直接拿到新清单，不必先吃 502 再干等前端 9 次重试（约 55 秒）。
+                log.info("播放列表失效 id={} index={} status={}，同步重签并重试一次", id, index, resp.statusCode());
+                // 把刚被源站拒绝的旧地址传给重签服务：若 Java 缓存里正好是这条旧地址，
+                // 视为失效并强制重抓，不会把同一份过期结果再返回一次。
+                String fresh = justResigned ? null : webResignService.resign(id, index, videoUrl);
+                if (fresh != null)
+                {
+                    videoUrl = fresh;
+                    resp = http.send(request(videoUrl), HttpResponse.BodyHandlers.ofByteArray());
+                    log.info("同步重签后重试 id={} index={} status={}", id, index, resp.statusCode());
+                }
+                if (resp.statusCode() != 200)
+                {
+                    // 重签失败或新地址仍不可用：保持原来的 502 语义，前端按既有策略重试。
+                    log.warn("播放列表重签后仍失效 id={} index={} status={}", id, index, resp.statusCode());
+                    return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new byte[0]);
+                }
             }
             String text = new String(resp.body(), StandardCharsets.UTF_8);
             if ("1".equals(asr))
@@ -318,22 +311,6 @@ public class WebPlayController
             log.warn("播放列表异常 id={} err={}", id, e.toString());
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new byte[0]);
         }
-    }
-
-    /** 源站这一帖现在一共几段；没学到过或已过期返回 -1 */
-    private static int freshSegments(Long id)
-    {
-        FreshSegments f = FRESH_SEGMENTS.get(id);
-        if (f == null)
-        {
-            return -1;
-        }
-        if (System.currentTimeMillis() - f.at > FRESH_TTL_MS)
-        {
-            FRESH_SEGMENTS.remove(id, f);
-            return -1;
-        }
-        return f.count;
     }
 
     /** 给前端的可识别错误：前端按 code 决定「立刻停重试」还是「继续等重签」 */
@@ -485,150 +462,6 @@ public class WebPlayController
         }
     }
 
-    /**
-     * 调本机重签 sidecar 拿一份新签名地址（sidecar 用真浏览器打开源站详情页，
-     * 普通 HTTP 请求拿不到那段配置 JSON）。sidecar 没起时返回 null，播放降级为 502。
-     */
-    private String resign(Long id)
-    {
-        return resign(id, 0);
-    }
-
-    /** 后台重签：不阻塞播放请求；同一帖子同一时刻只跑一个 */
-    private void resignAsync(Long id, int index)
-    {
-        if (!resignInFlight.add(id))
-        {
-            return;
-        }
-        Thread t = new Thread(() -> {
-            try
-            {
-                String fresh = resign(id, index);
-                log.info("后台重签完成 id={} ok={}", id, fresh != null);
-            }
-            catch (Exception e)
-            {
-                log.warn("后台重签失败 id={} err={}", id, e.toString());
-            }
-            finally
-            {
-                resignInFlight.remove(id);
-            }
-        }, "resign-" + id);
-        t.setDaemon(true);
-        t.start();
-    }
-
-    /** 重签，并返回第 index 段视频的地址（多视频必须按段取，否则第 2 段会播成第 1 段） */
-    private String resign(Long id, int index)
-    {
-        ensureSidecar();
-        String sourceUrl = toolWebPostMapper.selectSourceUrl(id);
-        if (sourceUrl == null || sourceUrl.isEmpty())
-        {
-            return null;
-        }
-        try
-        {
-            // 带 id：sidecar 重签成功后要按段跑 ffprobe，把宽高比写回 video_ratios
-            String body = "{\"id\":" + id + ",\"url\":\"" + sourceUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-            // 重签是真浏览器去开源站页面，忙的时候（sidecar 正在跑自动刷新）可能很久；
-            // 但播放器等不起：给 12 秒上限，超时就返回失败让前端提示，而不是让请求挂着
-            // 实测 sidecar 单次重签 8.8~12.8 秒（真浏览器开源站页面），旧的 12 秒上限
-            // 会掐掉一半以上的重签，导致日志里 ok=false、地址永远不回写、播放一直 502。
-            long resignTimeoutSec = Long.getLong("qtools.resign.timeoutSec", 30L);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(SIDECAR + "/resign"))
-                    .timeout(Duration.ofSeconds(resignTimeoutSec))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200)
-            {
-                log.warn("重签 sidecar 返回 {} id={}", resp.statusCode(), id);
-                return null;
-            }
-            String json = resp.body();
-            // sidecar 现在回 { url, urls:[…] }：多视频必须按段取，
-            // 只取 url[0] 会让"第 2 段过期"的时候错播成第 1 段（实测过）。
-            // 用 fastjson2 解析：原来手搓的 indexOf 扫描曾因 +9/+8 偏移把 "]}"
-            // 这类碎片写进 video_url（HANDOFF §10.2 的"脏数据"），结构化解析不会再出这种事；
-            // 下面还留一条 warn，真出现非 URL 值时带 id 留证据。
-            java.util.List<String> list = new java.util.ArrayList<>();
-            try
-            {
-                com.alibaba.fastjson2.JSONObject obj = com.alibaba.fastjson2.JSON.parseObject(json);
-                Object rawUrls = obj == null ? null : obj.get("urls");
-                if (rawUrls instanceof java.util.List<?> arrList)
-                {
-                    for (Object o : arrList)
-                    {
-                        if (o != null)
-                        {
-                            list.add(String.valueOf(o));
-                        }
-                    }
-                }
-                if (list.isEmpty() && obj != null && obj.get("url") != null)
-                {
-                    list.add(String.valueOf(obj.get("url")));
-                }
-            }
-            catch (Exception e)
-            {
-                log.warn("重签结果不是合法 JSON id={} body={}", id, head(json));
-                return null;
-            }
-            int beforeFilter = list.size();
-            list.removeIf(u -> !(u.startsWith("http://") || u.startsWith("https://")));
-            if (list.size() != beforeFilter)
-            {
-                log.warn("重签结果里有非 URL 值，已丢弃 id={} 丢弃={} 保留={}", id, beforeFilter - list.size(), list.size());
-            }
-            if (list.isEmpty())
-            {
-                return null;
-            }
-            // 顺手记下源站这次真正返回了几段：index >= 这个数就是「源站已下架」，
-            // 播放端据此直接 410，不再空转重签。
-            FRESH_SEGMENTS.put(id, new FreshSegments(list.size(), System.currentTimeMillis()));
-            // 重签有时只解析到部分播放器，数组会变短（实测把 12 段写成 10 段，
-            // 后两段就此 404 且再也补不回来）。库里的段数更长时保留原数组，只覆盖回来的前几段。
-            // 注意必须写进数组：第 1 段是从 video_urls[0] 读的，只写 video_url 会让新签名永远用不上。
-            Integer prevRaw = toolWebPostMapper.countVideoUrls(id);
-            int prevCount = prevRaw == null ? 0 : prevRaw;
-            if (prevCount > list.size())
-            {
-                log.warn("重签段数变少，保留原数组只覆盖前{}段 id={} 库里={}", list.size(), id, prevCount);
-                toolWebPostMapper.patchVideoUrls(id, list);
-            }
-            else
-            {
-                // 整组回写，下次播放就不用再重签
-                toolWebPostMapper.updateVideoUrls(id, list.get(0), com.alibaba.fastjson2.JSON.toJSONString(list),
-                        list.size());
-            }
-            if (index <= 0)
-            {
-                return list.get(0);
-            }
-            if (index < list.size())
-            {
-                log.info("重签成功 id={} 共{}段 取第{}段", id, list.size(), index);
-                return list.get(index);
-            }
-            // 这一段源站已经没有了：不能退回第 1 段，否则会拿第 1 段冒充第 N 段
-            log.warn("重签结果里没有第{}段 id={} 共{}段 库里{}段", index, id, list.size(), prevCount);
-            return null;
-        }
-        catch (Exception e)
-        {
-            log.warn("重签 sidecar 调用失败 id={} err={}", id, e.toString());
-            return null;
-        }
-    }
-
     /** 日志用：截断长文本，避免把整段 JSON 打进日志 */
     private static String head(String s)
     {
@@ -658,7 +491,7 @@ public class WebPlayController
         lastSpawnAttempt = now;
         try
         {
-            String home = System.getProperty("qtools.home", "E:/111/project/QTools");
+            String home = System.getProperty("qtools.home", "E:/Work/QTools");
             File node = new File(home, "tools/node/node.exe");
             File script = new File(home, "QTools/doc/watermark/resign-sidecar.mjs");
             if (!node.isFile() || !script.isFile())

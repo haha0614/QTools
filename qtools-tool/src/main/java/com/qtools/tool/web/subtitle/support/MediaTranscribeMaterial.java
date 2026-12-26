@@ -22,9 +22,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * 字幕链路的音视频工具：ffmpeg 抽 16k mono wav → whisper-cli 转写 → cue 清洗。
  *
- * <p>原媒体站 support 包里 MediaTranscribeMaterial 的字幕子集：
- * 媒体站下线（媒体站唯一实现是 QMedia / Go，8094）后，qtools-tool 的字幕生成仍然需要
- * 「抽音轨 + 分片 + 转写」这三步，所以把这一段搬过来，梗概 / 节选那一路随媒体站一起删掉。</p>
+ * <p>字幕生成需要「抽音轨 + 分片 + 转写」这三步，所以单独保留这一段；
+ * 梗概 / 节选那一路已随媒体站一起删掉。</p>
  *
  * <p>配置口径不变（沿用 application.yml 里已有的 qtools.media.* 键）：</p>
  *

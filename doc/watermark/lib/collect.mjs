@@ -27,15 +27,118 @@ export function htmlToText(s) {
 }
 
 export async function fetchText(url, { timeoutMs = 30000, referer = '' } = {}) {
-  const headers = {
-    'User-Agent': UA,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'zh-CN,zh;q=0.9',
-  };
-  if (referer) headers.Referer = referer;
-  const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
-  return await res.text();
+  let target = url;
+  let cookie = '';
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const headers = {
+      'User-Agent': UA,
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+    };
+    if (referer) headers.Referer = referer;
+    if (cookie) headers.Cookie = cookie;
+    const res = await fetch(target, { headers, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+    const text = await res.text();
+    if (res.ok) return text;
+    lastStatus = res.status;
+    // 源站前面挂了 JS proof-of-work 挑战（HTTP 403，1566 字节脚本）：
+    // 找 c，算 sha256(c + ':' + n) 十六进制前 3 位为 000，再带 Cookie mdv=n 请求当前落地主机。
+    // 重定向可能落到新主机并再发一次挑战，所以目标设成 res.url 后循环。
+    const c = (text.match(/var c="([0-9a-f]+)"/) || [])[1];
+    if (res.status === 403 && c && /sha256\(c\+":"\+n\)/.test(text)) {
+      let n = 0;
+      for (; n < 50000000; n++) {
+        const h = crypto.createHash('sha256').update(c + ':' + n).digest();
+        if (h[0] === 0 && (h[1] & 0xf0) === 0) break;
+      }
+      if (n >= 50000000) throw new Error('挑战求解失败 ' + url);
+      cookie = 'mdv=' + n;
+      target = res.url || target;
+      continue;
+    }
+    throw new Error('HTTP ' + res.status + ' ' + url);
+  }
+  throw new Error('HTTP ' + lastStatus + ' ' + url + '（挑战重试次数用尽）');
+}
+
+/** 取标签里的属性（不依赖属性顺序）；HTML 实体已还原 */
+function tagAttr(tag, name) {
+  const m = String(tag || '').match(new RegExp('\\b' + name + '\\s*=\\s*("[^"]*"|\'[^\']*\')', 'i'));
+  return m ? decodeEntities(m[1].slice(1, -1)).trim() : '';
+}
+
+/**
+ * 取详情页正文块的 HTML（第一个 div.post-content，按下标配平 div 截断）。
+ * 页尾还有一个广告用的 div.post-content，不能把整页交给图片抽取。
+ */
+export function extractPostContentHtml(html) {
+  const s = String(html || '');
+  const open = /<div\b[^>]*class\s*=\s*["'][^"']*\bpost-content\b[^"']*["'][^>]*>/i.exec(s);
+  if (!open) return '';
+  const start = open.index;
+  let depth = 1;
+  const tag = /<div\b[^>]*>|<\/div\s*>/gi;
+  tag.lastIndex = start + open[0].length;
+  let m;
+  while ((m = tag.exec(s))) {
+    if (m[0][1] === '/') depth--; else if (!/\/\s*>$/.test(m[0])) depth++;
+    if (depth === 0) return s.slice(start, m.index + m[0].length);
+  }
+  return s.slice(start);
+}
+
+/**
+ * 从正文 HTML 抽图：优先内联 data URI；否则取真实地址（z-image-loader-url 等），
+ * 忽略 blob: 与 /usr/plugins/tbxw/zw.png 这类占位图。返回 [{ kind: 'inline', src } | { kind: 'remote', url }]。
+ */
+export function extractContentImages(html) {
+  const out = [];
+  const box = /<div\b[^>]*class\s*=\s*["'][^"']*\bpost-content\b/i.test(String(html || ''))
+    ? extractPostContentHtml(html)
+    : String(html || '');
+  for (const m of box.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = m[0];
+    const src = tagAttr(tag, 'src');
+    if (/^data:image\//i.test(src) && src.length > 2000) {
+      out.push({ kind: 'inline', src });
+      continue;
+    }
+    let url = '';
+    for (const name of ['z-image-loader-url', 'data-src', 'data-original', 'data-lazy-src', 'src']) {
+      const v = tagAttr(tag, name);
+      if (/^https?:\/\//i.test(v) && !/\/usr\//i.test(v)) { url = v; break; }
+    }
+    if (url) out.push({ kind: 'remote', url });
+  }
+  return out;
+}
+
+/** 详情页编辑封面：<meta itemprop="image" content="...">（og:image 是静态 social.jpg，不能用） */
+export function extractDetailCover(html) {
+  for (const m of String(html || '').matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/itemprop\s*=\s*["'](?:image|thumbnailUrl)["']/i.test(tag)) continue;
+    const content = tagAttr(tag, 'content');
+    if (/^https?:\/\//i.test(content) && !/social\.jpg/i.test(content) && !/\/usr\//i.test(content)) return content;
+  }
+  return '';
+}
+
+/** 老帖的 meta 封面被源站写成了坏 URL（https://pic.utukdp.cn/jpeg;base64,<jpeg base64>）：直接从 base64 段解码。 */
+export function extractDetailCoverInline(html) {
+  for (const m of String(html || '').matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/itemprop\s*=\s*["'](?:image|thumbnailUrl)["']/i.test(tag)) continue;
+    const content = tagAttr(tag, 'content');
+    const idx = content.indexOf('base64,');
+    if (idx < 0) continue;
+    try {
+      const buf = Buffer.from(content.slice(idx + 7).replace(/\s+/g, ''), 'base64');
+      if (buf.length > 2000 && sniffImage(buf)) return buf;
+    } catch { /* 继续找下一个 meta */ }
+  }
+  return null;
 }
 
 /** "2026-12-10T17:30:00+07:00" → "2026 年 12 月 10 日"（库里既有格式，生成列 published_ts 依赖它） */
@@ -62,13 +165,22 @@ export function parseCards(html) {
     // 分类：与旧实现同口径——只认卡片里的分类链接（列表页的分类标签是纯文本，没有链接）
     const catA = block.match(/<a[^>]+href="[^"]*\/category\/[^"]*"[^>]*>([\s\S]*?)<\/a>/);
     const category = catA ? htmlToText(catA[1]) : '';
-    const cover = block.match(/loadBannerDirect\('([^']+)'/);
+    // 源站列表封面改成了懒加载：真实地址在 z-bg-loader-url（DOM src 是 blob: 占位），
+    // 卡片里还有 meta itemprop=image/thumbnailUrl；旧模板的 loadBannerDirect 留作兜底。
+    const bg = block.match(/z-bg-loader-url="([^"]+)"/);
+    let metaImg = '';
+    for (const mm of block.matchAll(/<meta\b[^>]*>/gi)) {
+      if (/itemprop="(?:image|thumbnailUrl)"/i.test(mm[0])) { metaImg = tagAttr(mm[0], 'content'); if (metaImg) break; }
+    }
+    const oldCover = block.match(/loadBannerDirect\('([^']+)'/);
+    let coverUrl = decodeEntities((bg && bg[1]) || metaImg || (oldCover && oldCover[1]) || '').trim();
+    if (!/^https?:\/\//i.test(coverUrl)) coverUrl = '';
     out.push({
       id,
       title: htmlToText(h2 ? h2[1] : '').slice(0, 300),
       date: isoToCnDate(dateIso ? dateIso[1] : ''),
       category,
-      coverUrl: cover ? cover[1] : '',
+      coverUrl,
     });
   }
   return out;
@@ -145,14 +257,16 @@ export function toImage(buf) {
   throw new Error('不是图片 ' + Buffer.from(buf.subarray(0, 4)).toString('hex'));
 }
 
-export async function downloadCover(url, destFile, { timeoutMs = 30000, tries = 3 } = {}) {
+export async function downloadCover(url, destFile, { timeoutMs = 30000, tries = 3, minBytes = 5000, referer = 'https://brief.srxsdxui.cc/' } = {}) {
   let lastErr = 'cover fail';
   for (let i = 1; i <= tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': UA, Referer: 'https://brief.srxsdxui.cc/' }, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+      const headers = { 'User-Agent': UA };
+      if (referer) headers.Referer = referer;
+      const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = toImage(Buffer.from(await res.arrayBuffer()));
-      if (buf.length <= 5000) return { bytes: buf.length, written: false, format: sniffImage(buf) };
+      if (buf.length <= minBytes) return { bytes: buf.length, written: false, format: sniffImage(buf) };
       const fs = await import('node:fs');
       const path = await import('node:path');
       fs.mkdirSync(path.dirname(destFile), { recursive: true });

@@ -9,7 +9,7 @@ import com.qtools.common.security.IAppTokenVerifier;
 /**
  * 「内容聚合」的归属键解析（P6.113）
  *
- * <p>与媒体站同一套约定：{@code Authorization: Bearer <app token>} 有效时是账号态 {@code u:<userId>}，
+ * <p>归属键约定：{@code Authorization: Bearer <app token>} 有效时是账号态 {@code u:<userId>}，
  * 否则退回设备键（前端 {@code localStorage['ms.owner']}，通过 {@code X-Ms-Owner} 传）。
  * 收藏、浏览记录、标签黑名单都靠它归属同一个人。</p>
  *

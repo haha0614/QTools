@@ -20,12 +20,12 @@ import java.lang.annotation.Target;
  * </ul>
  *
  * <p><b>成本</b>：在 {@code /api/app/**} 上是零 —— {@code AppJwtFilter} 已经把 id / jti 放进 request attribute，
- * 解析器只读不查、不重复验签；在其它路径（例如 {@code /api/media/**} 那些不走该过滤器的接口）才回落到
+ * 解析器只读不查、不重复验签；在其它路径（不走该过滤器的接口）才回落到
  * {@link com.qtools.common.security.IAppTokenVerifier} 验一次 token，且这条路径拿不到 jti（为 {@code null}）。</p>
  *
  * <p><b>未登录</b>：{@link #required()} 为 true（默认）时抛
  * {@link com.qtools.common.exception.AppUnauthorizedException}，成品是
- * {@code 401 + {"error":"未登录或登录已过期"}}；为 false 时注入 {@code null}（媒体站匿名态接口用）。</p>
+ * {@code 401 + {"error":"未登录或登录已过期"}}；为 false 时注入 {@code null}（可选登录的接口用）。</p>
  *
  * @author qtools
  */

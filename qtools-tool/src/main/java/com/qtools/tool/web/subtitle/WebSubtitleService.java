@@ -1,22 +1,15 @@
 package com.qtools.tool.web.subtitle;
 
-import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONObject;
 import com.qtools.tool.web.subtitle.support.MediaTranscribeMaterial;
 import com.qtools.tool.web.subtitle.support.SubtitleParser;
-import com.qtools.tool.mapper.ToolWebPostMapper;
 import com.qtools.tool.mapper.ToolWebSubtitleMapper;
+import com.qtools.tool.web.service.WebResignService;
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -75,19 +68,15 @@ public class WebSubtitleService
     /** err 列宽 */
     private static final int ERR_MAX = 500;
 
-    private static final String SIDECAR = System.getProperty("qtools.resign.url", "http://127.0.0.1:8765");
-
     private final ToolWebSubtitleMapper subtitleMapper;
 
-    private final ToolWebPostMapper postMapper;
+    private final WebResignService resignService;
 
     private final SubtitleProperties properties;
 
     private final MediaTranscribeMaterial transcribeMaterial;
 
     private final SubtitleTranslateService translateService;
-
-    private final HttpClient http;
 
     private final ExecutorService pool;
 
@@ -97,16 +86,15 @@ public class WebSubtitleService
     @Value("${server.port:8080}")
     private int port = 8080;
 
-    public WebSubtitleService(ToolWebSubtitleMapper subtitleMapper, ToolWebPostMapper postMapper,
+    public WebSubtitleService(ToolWebSubtitleMapper subtitleMapper, WebResignService resignService,
             SubtitleProperties properties, MediaTranscribeMaterial transcribeMaterial,
             SubtitleTranslateService translateService)
     {
         this.subtitleMapper = subtitleMapper;
-        this.postMapper = postMapper;
+        this.resignService = resignService;
         this.properties = properties;
         this.transcribeMaterial = transcribeMaterial;
         this.translateService = translateService;
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         this.pool = Executors.newFixedThreadPool(properties.getWorkers(), runnable -> {
             Thread thread = new Thread(runnable, "subtitle-worker");
             thread.setDaemon(true);
@@ -229,7 +217,7 @@ public class WebSubtitleService
             {
                 // 源站地址过期是最常见原因（HLS 签名有时效）：重签一次再试
                 log.info("抽音频失败，重签后重试 postId={} seg={} reason={}", postId, seg, reason);
-                resign(postId, seg);
+                resignService.resign(postId, seg);
                 reason = transcribeMaterial.extractAudio(playlist, wav, extractTimeout);
             }
             if (!reason.isEmpty())
@@ -379,58 +367,6 @@ public class WebSubtitleService
     {
         subtitleMapper.markFailed(postId, seg, truncate(reason));
         log.info("字幕标记失败 postId={} seg={} reason={}", postId, seg, truncate(reason));
-    }
-
-    /**
-     * 重签并返回第 seg 段地址（源站签名过期时用来续期）
-     *
-     * <p>与播放链路同一套 sidecar 协议；这里只为“重签一次再重试”服务，返回值用不上。</p>
-     */
-    private String resign(Long id, int seg)
-    {
-        String sourceUrl = postMapper.selectSourceUrl(id);
-        if (sourceUrl == null || sourceUrl.isEmpty())
-        {
-            return null;
-        }
-        try
-        {
-            String body = "{\"id\":" + id + ",\"url\":\"" + sourceUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-            long seconds = Long.getLong("qtools.resign.timeoutSec", 30L);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(SIDECAR + "/resign"))
-                    .timeout(Duration.ofSeconds(seconds))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200)
-            {
-                log.warn("字幕重签 sidecar 返回 {} id={}", resp.statusCode(), id);
-                return null;
-            }
-            JSONObject obj = JSON.parseObject(resp.body());
-            if (obj == null)
-            {
-                return null;
-            }
-            Object rawUrls = obj.get("urls");
-            if (rawUrls instanceof List<?> urls && seg >= 0 && seg < urls.size() && urls.get(seg) != null)
-            {
-                return String.valueOf(urls.get(seg));
-            }
-            Object one = obj.get("url");
-            return one == null ? null : String.valueOf(one);
-        }
-        catch (InterruptedException e)
-        {
-            Thread.currentThread().interrupt();
-            return null;
-        }
-        catch (Exception e)
-        {
-            log.warn("字幕重签失败 id={} {}", id, e.getClass().getSimpleName());
-            return null;
-        }
     }
 
     // ------------------------------------------------------------------ 行 / 视图

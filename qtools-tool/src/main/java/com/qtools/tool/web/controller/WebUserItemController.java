@@ -19,7 +19,7 @@ import com.qtools.tool.mapper.ToolWebPostMapper;
 /**
  * 内容聚合的收藏 / 观看状态（P6.112）
  *
- * <p>归属键沿用媒体站的约定（{@code OwnerKeys}）：登录态 {@code u:<appUserId>}，匿名态是设备键
+ * <p>归属键约定：登录态 {@code u:<appUserId>}，匿名态是设备键
  * （前端 {@code localStorage['ms.owner']}），通过请求头 {@code X-Ms-Owner} 传。客户端不允许自称账号态。</p>
  *
  * <p>为什么不存"看过时间+进度"：这里的内容是整篇图文/视频，用户关心的是"看过没有"，
@@ -43,10 +43,6 @@ public class WebUserItemController
 
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
-
-    /** 收藏触发「保存到视频站」（与手动保存同一条导入流程） */
-    @Autowired
-    private com.qtools.tool.web.support.WebAutoImportService webAutoImportService;
 
     /** 用户端 token 校验（qtools-common 的接口，实现由 qtools-app 提供）；容器里没有时按匿名处理 */
     @Autowired(required = false)
@@ -122,11 +118,6 @@ public class WebUserItemController
         if (on > 0)
         {
             toolWebPostMapper.addUserItem(owner, postId, KIND_FAV);
-            // 收藏本身只记 tool_web_post_user_item：自动入库链已随媒体站一起删除（媒体站由 QMedia 提供），
-            // 这里保留 record（该帖最近一条下载/入库记录的 id，可能为 null）与 mediaState 两个字段，
-            // 免得上层按老结构解析时拿不到键。
-            out.put("record", webAutoImportService.enqueue(postId));
-            out.put("mediaState", "none");
         }
         else
         {
@@ -155,7 +146,7 @@ public class WebUserItemController
     }
 
     /**
-     * 归属键：优先请求头（媒体站沿用），其次查询参数（无自定义头的场景），
+     * 归属键：优先请求头，其次查询参数（无自定义头的场景），
      * 并拒绝客户端自称账号态（{@code u:} 前缀只能由服务端校验 token 后写入）。
      */
     private String resolveOwner(String header, String param)
@@ -165,7 +156,7 @@ public class WebUserItemController
 
     /**
      * 归属键优先级：{@code Authorization: Bearer <app token>} 有效 → {@code u:<userId>}（账号态，跨设备）；
-     * 否则退回设备键。这样工具里的收藏/浏览记录与个人中心、媒体站归属同一个人。
+     * 否则退回设备键。这样工具里的收藏/浏览记录与个人中心归属同一个人。
      */
     private String resolveOwner(String authorization, String header, String param)
     {

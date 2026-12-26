@@ -111,8 +111,6 @@ public class SecurityConfig
                     // 否则会被下面 GET /** 的 permitAll 吞掉（GET 列表接口就成了匿名可读）
                     .requestMatchers("/api/app/admin/**", "/api/short/shortlink/**", "/system/**", "/monitor/**",
                                      "/common/**", "/quartz/**", "/tool/gen/**", "/test/**").authenticated()
-                    // 2026-12-09：/api/media/admin/** 的站长桥（MediaAdminOwnerInterceptor）随 Java 媒体模块一起删除。
-                    // 该前缀现在全部由 Go 媒体站（nginx → :8094）承接，Java 侧不再有对应 controller。
                     // 其余 GET 交给前端路由与静态资源；未命中的路径由 MVC 返回 JSON 404，而不是被吞成 HTML
                     .requestMatchers(HttpMethod.GET, "/**").permitAll()
                     // 非 GET 的 /api 写操作仍默认鉴权

@@ -13,7 +13,7 @@ import com.qtools.common.annotation.Anonymous;
  * 兜底，而它随 {@code spring.web.resources.add-mappings=false} 一起关掉），所以 {@code /} 与
  * {@code <adminPath>/} 必须显式 forward，否则首页 404。</p>
  *
- * <p>只映射三个精确路径，不带通配，{@code @Anonymous} 因此只放行这三条，不会放大成别的路径的白名单。</p>
+ * <p>只映射固定几条精确路径（首页、登录/注册页、管理端入口），不带通配，{@code @Anonymous} 因此只放行这几条，不会放大成别的路径的白名单。</p>
  */
 @Anonymous
 @Controller
@@ -25,18 +25,6 @@ public class SpaEntryController
     /** 用户端 SPA 首页 */
     @GetMapping("/")
     public String userIndex()
-    {
-        return "forward:/index.html";
-    }
-
-    /**
-     * 媒体站入口：{@code /media} 与 {@code /media/} 交给用户端 SPA 的 history 路由
-     * （Vue Router 里 /media 是视频库、/media/photos 是图片站、/media/me 是我的）。
-     *
-     * <p>旧的手写静态页仍然存在，可通过 /media/index.html 等精确路径直接访问，便于回滚。</p>
-     */
-    @GetMapping({ "/media", "/media/" })
-    public String mediaEntry()
     {
         return "forward:/index.html";
     }

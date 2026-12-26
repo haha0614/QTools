@@ -13,7 +13,6 @@ import com.qtools.app.domain.AppUserIdentity;
 import com.qtools.app.exception.AppException;
 import com.qtools.app.security.AppJwtFilter;
 import com.qtools.app.service.IAppAuthService;
-import com.qtools.app.service.IAppClaimService;
 import com.qtools.common.annotation.Anonymous;
 import com.qtools.common.annotation.CurrentAppUser;
 import com.qtools.common.security.AppSession;
@@ -43,9 +42,6 @@ public class AppAuthController
 
     @Autowired
     private IAppAuthService appAuthService;
-
-    @Autowired
-    private IAppClaimService appClaimService;
 
     /** 注册（用户名 + 密码；2026-11-30 起开放注册，不再需要邀请码） */
     @PostMapping("/register")
@@ -94,19 +90,6 @@ public class AppAuthController
     public Map<String, Object> sendCode(@RequestBody(required = false) String rawBody)
     {
         return appAuthService.sendCode(parseObject(rawBody));
-    }
-
-    /** 认领匿名设备：把 owner_key 的收藏 / 最近浏览归到当前账号 */
-    @PostMapping("/claim")
-    public Map<String, Object> claim(@RequestBody(required = false) String rawBody, @CurrentAppUser Long userId)
-    {
-        Map<String, Object> body = parseObject(rawBody);
-        Object ownerKey = body.get("ownerKey");
-        if (ownerKey == null)
-        {
-            throw AppException.badRequest("ownerKey 不能为空");
-        }
-        return appClaimService.claim(userId, String.valueOf(ownerKey).trim());
     }
 
     /** 解析 body；缺 body 视为空对象（缺字段由业务层给 400） */

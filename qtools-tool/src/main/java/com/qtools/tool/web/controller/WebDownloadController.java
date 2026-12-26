@@ -54,11 +54,11 @@ public class WebDownloadController
     private static final Logger log = LoggerFactory.getLogger(WebDownloadController.class);
 
     /** 服务端运行根，启动脚本以 -Dqtools.home 传入（缺省为便携布局） */
-    private static final String HOME = System.getProperty("qtools.home", "E:/111/project/QTools");
+    private static final String HOME = System.getProperty("qtools.home", "E:/Work/QTools");
 
     private static final String WEBROOT = HOME + "/data/media/web";
 
-    /** tool_web_download.state 的合法取值（DDL 注释 + ToolWebPostMapper.xml / WebAutoImportService 里实际在用的） */
+    /** tool_web_download.state 的合法取值（DDL 注释 + ToolWebPostMapper.xml 里实际在用的） */
     private static final Set<String> DOWNLOAD_STATES = Set.of(
             "queued", "running", "preparing", "importing", "ready", "done", "error", "pending_import");
 
@@ -91,12 +91,7 @@ public class WebDownloadController
     @Autowired(required = false)
     private com.qtools.common.security.IAppTokenVerifier appTokenVerifier;
 
-    /**
-     * 当前身份能力：{@code GET /tool/web/capabilities}
-     *
-     * <p>{@code canSaveToMedia} 现在恒为 false：「保存到媒体站」已随媒体站一起下线
-     * （媒体站唯一实现是 QMedia），弹窗里的那一路不会再出现。</p>
-     */
+    /** 当前身份能力：{@code GET /tool/web/capabilities} */
     @GetMapping("/capabilities")
     public Map<String, Object> capabilities(@RequestHeader(value = "Authorization", required = false) String authorization)
     {
@@ -120,7 +115,6 @@ public class WebDownloadController
         }
         out.put("owner", owner);
         out.put("loggedIn", ownerUserId(authorization) != null);
-        out.put("canSaveToMedia", false);
         return out;
     }
 
@@ -182,7 +176,7 @@ public class WebDownloadController
             out.put("error", "缺少 postId");
             return out;
         }
-        String kind = body.get("kind") == null ? ("media".equals(mode) ? "video" : "local") : String.valueOf(body.get("kind"));
+        String kind = body.get("kind") == null ? "local" : String.valueOf(body.get("kind"));
         toolWebPostMapper.insertDownload(postId, mode, "queued", params, kind);
         long id = toolWebPostMapper.selectLastInsertId();
         String ownerKey = webOwnerResolver.resolve(authorization, ownerHeader, null);

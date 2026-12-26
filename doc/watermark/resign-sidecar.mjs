@@ -1,24 +1,85 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { sqlAsync } from '../lib/db.mjs';
+import { fetchText } from './lib/collect.mjs';
 
-// 重签 sidecar：源站详情页对普通 HTTP 请求返回的是假页面（curl 拿不到 m3u8），
-// 只有真浏览器渲染后配置 JSON 才在。所以「签名过期」这件事后端自己解决不了，
-// 由这个本地小服务代劳：后端播放列表 502 时 POST 过来，拿回新的签名地址。
+// 重签 sidecar：源站详情页的播放器配置 JSON 直接写在 HTML 里，普通 HTTP 请求
+// 经 collect.fetchText 解掉 403 PoW 挑战即可拿到（典型 0.3~1.5s）；
+// HTTP 取不到时才回退真浏览器渲染。后端播放列表失效时同步 POST 过来，
+// 拿回新的签名地址并立刻重试。
 const PORT = Number(process.env.SIDECAR_PORT || 8765);
 const exe = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find((p) => { try { return fs.existsSync(p); } catch { return false; } });
 
 let browser = null;
-let queue = Promise.resolve();
+// 只有浏览器回退路径需要串行（一个实例同时开太多标签会互相拖慢/被风控）；
+// 纯 HTTP 重签可并发，不再排全局队。
+let browserQueue = Promise.resolve();
 
 async function getBrowser() {
   if (browser && browser.isConnected()) return browser;
   browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--mute-audio','--disable-blink-features=AutomationControlled'] });
   return browser;
 }
+
+/**
+ * 跑一个子脚本，超时连整个进程树一起杀。
+ * Windows 上 execFile 自带的 timeout 只 kill 直接子进程，Playwright 拉起的 Chrome 是孙进程，
+ * 杀不到就成了「父进程已消失」的孤儿，继续渲染页面吃满一个核（2026-12-21 实测漏了 9 套、26 CPU 小时）。
+ * 这里改用 spawn + taskkill /T /F，超时保证整棵树一起走。
+ */
+function runNodeScript(scriptRel, envExtra, timeoutMs, label) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = new URL(scriptRel, import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+    const cwd = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+    const child = spawn(process.execPath, [scriptPath], {
+      cwd,
+      windowsHide: true,
+      env: { ...process.env, HEADLESS: '1', ...(envExtra || {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { out += d; });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+    }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error(`${label} timeout ${Math.round(timeoutMs / 60000)}min（进程树已杀）`));
+      if (code === 0) return resolve(out);
+      reject(new Error(`${label} exit ${code}${out ? ' :: ' + out.trim().split('\n').slice(-1)[0].slice(0, 160) : ''}`));
+    });
+  });
+}
+
+/**
+ * 兜底清扫：杀掉「带 playwright profile 且父进程已消失」的 Chrome。
+ * 只认父进程存活判断，不动正在干活的实例（它们的父 node 还活着）。
+ */
+function sweepOrphanChrome() {
+  const ps = [
+    '$alive=@{};',
+    'Get-Process -EA SilentlyContinue | ForEach-Object { $alive[$_.Id]=1 };',
+    'Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'" -EA SilentlyContinue |',
+    'Where-Object { $_.CommandLine -match \'playwright_chromiumdev_profile\' -and -not $alive.ContainsKey([int]$_.ParentProcessId) } |',
+    'ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -EA Stop } catch {} }',
+  ].join(' ');
+  try {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 60000 }, (err) => {
+      if (err) console.log(new Date().toISOString(), 'sweepOrphanChrome err', String(err.message || err).slice(0, 120));
+    });
+  } catch {}
+}
+sweepOrphanChrome();
+setInterval(sweepOrphanChrome, 10 * 60 * 1000).unref();
 
 /** 取页面配置里第一个 m3u8（斜杠被转义成 \/，按 charCode 走） */
 function pickM3u8(src) {
@@ -41,25 +102,65 @@ function pickM3u8(src) {
  * 重签：返回页面上的全部视频地址（一条帖子可能有多段视频）。
  * 只返回第一条会让"第 2 段视频过期"时被错播成第 1 段，所以这里给出完整数组。
  */
-// 方案2：短 TTL 缓存。同一个帖子在"恢复播放"之前会被前端重试打好几次，
-// 每次都排队开一遍浏览器；签名有效期约 1 小时，90 秒内复用完全安全。
+// 重签结果缓存：有效期跟 URL 里的 auth_key 走（auth_key=<ts>-...，过期时间 = ts + CDN 配置的 TTL）。
+// 实测 60.6 分钟仍 200、166.7 分钟已 400（CDN 不公开精确 TTL）：默认按保守的 3600s 算，再留 180s 余量（约 57 分钟）；
+// 确认实际 TTL 更长时可用 RESIGN_AUTH_TTL_SEC 调整。只有拿不到 auth_key 时才退回旧的 90 秒短缓存。
 const resignCache = new Map();
 const RESIGN_CACHE_MS = Number(process.env.RESIGN_CACHE_MS || 90000);
+const RESIGN_AUTH_TTL_SEC = Number(process.env.RESIGN_AUTH_TTL_SEC || 3600);
+const RESIGN_CACHE_MARGIN_SEC = Number(process.env.RESIGN_CACHE_MARGIN_SEC || 180);
+const RESIGN_CACHE_MAX = Number(process.env.RESIGN_CACHE_MAX || 2000);
+const AUTH_KEY_RE = /[?&]auth_key=(\d{9,12})-/g;
+
+/** 一组地址里最早的 auth_key 签发时间（秒）；没有则 0 */
+function authKeyTs(urls) {
+  let min = 0;
+  for (const u of urls || []) {
+    AUTH_KEY_RE.lastIndex = 0;
+    let m;
+    while ((m = AUTH_KEY_RE.exec(String(u))) !== null) {
+      const ts = Number(m[1]);
+      if (ts > 0 && (!min || ts < min)) min = ts;
+    }
+  }
+  return min;
+}
+
+/** 缓存到期时间：优先按 auth_key 到期减余量；没有签名则退回短缓存 */
+function cacheExpireAt(urls) {
+  const now = Date.now();
+  const ts = authKeyTs(urls);
+  if (ts > 0) return (ts + RESIGN_AUTH_TTL_SEC) * 1000 - RESIGN_CACHE_MARGIN_SEC * 1000;
+  return now + RESIGN_CACHE_MS;
+}
+
+function cacheHit(url) {
+  const hit = resignCache.get(url);
+  return hit && Date.now() < hit.expiresAt ? hit : null;
+}
 
 // 同一个 URL 的并发请求合并成一次真实重签（single-flight）：
-// 前端重试会连发好几次，若每次都排队开浏览器，队列会越排越长（实测第 2 次 30 秒）。
+// 前端重试会连发好几次，若每次都真实重签，队列会越排越长（实测第 2 次 30 秒）。
 const resignInflight = new Map();
 
 async function resign(url) {
-  const hit = resignCache.get(url);
-  if (hit && Date.now() - hit.at < RESIGN_CACHE_MS) return hit.urls;
+  const hit = cacheHit(url);
+  if (hit) return hit.urls;
   const running = resignInflight.get(url);
   if (running) return running;
   const task = (async () => {
     const urls = await resignFresh(url);
-    if (urls && urls.length) resignCache.set(url, { urls, at: Date.now() });
-    if (resignCache.size > 500) {
-      for (const [k, v] of resignCache) if (Date.now() - v.at > RESIGN_CACHE_MS) resignCache.delete(k);
+    if (urls && urls.length) {
+      resignCache.set(url, { urls, at: Date.now(), expiresAt: cacheExpireAt(urls) });
+      if (resignCache.size > RESIGN_CACHE_MAX) {
+        const now = Date.now();
+        for (const [k, v] of resignCache) if (now >= v.expiresAt) resignCache.delete(k);
+        while (resignCache.size > RESIGN_CACHE_MAX) {
+          const first = resignCache.keys().next().value;
+          if (first === undefined) break;
+          resignCache.delete(first);
+        }
+      }
     }
     return urls;
   })();
@@ -91,7 +192,30 @@ async function getResignContext(b) {
   return ctx;
 }
 
+const RESIGN_HTTP_TIMEOUT_MS = Number(process.env.RESIGN_HTTP_TIMEOUT_MS || 10000);
+
+/**
+ * 纯 HTTP 快路径：详情页是服务端渲染，播放器配置 JSON 就在 HTML 里。
+ * 403 PoW 挑战由 collect.fetchText 处理，不占用 Chrome；实测多段帖也能一次拿全。
+ * 任何失败都只意味着回退浏览器，不直接判重签失败。
+ */
 async function resignFresh(url) {
+  let why = '';
+  try {
+    const html = await fetchText(url, { timeoutMs: RESIGN_HTTP_TIMEOUT_MS });
+    const urls = pickAllM3u8(html);
+    if (urls.length) return urls;
+    why = 'HTTP 页面无 m3u8';
+  } catch (e) {
+    why = String((e && e.message) || e).slice(0, 100);
+  }
+  console.log(new Date().toISOString(), 'resign 回退浏览器', url.slice(-24), why);
+  const task = browserQueue.then(() => resignWithBrowser(url));
+  browserQueue = task.catch(() => {});
+  return task;
+}
+
+async function resignWithBrowser(url) {
   const b = await getBrowser();
   const ctx = await getResignContext(b);
   const p = await ctx.newPage();
@@ -219,18 +343,10 @@ async function runRefresh(quick) {
   const base = await sourceBase();
   try {
     // 异步：同步版本会把整个 sidecar 卡住几分钟（重签/预取全部无响应）
-    const out = await new Promise((resolve, reject) => {
-      execFile(process.execPath, [new URL(script, import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
-        cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-        windowsHide: true,
-        // DETAIL_N=0：refresh-latest 的详情阶段与后台 detail drain 抢浏览器（源站有 Cloudflare，并发只会互相拖慢），
-        // 实测该阶段 spawnSync 撞 10 分钟 timeout 28 次、成功 0 次；补详情统一由后台 drain 串行做。
-        env: { ...process.env, HEADLESS: '1', DETAIL_N: '0', ...(base ? { BASE: base } : {}) },
-        encoding: 'utf8',
-        maxBuffer: 1 << 26,
-        timeout: 15 * 60 * 1000,
-      }, (err, stdout) => (err ? reject(err) : resolve(stdout || '')));
-    });
+    // DETAIL_N=0：refresh-latest 的详情阶段与后台 detail drain 抢浏览器（源站有 Cloudflare，并发只会互相拖慢），
+    // 实测该阶段 spawnSync 撞 10 分钟 timeout 28 次、成功 0 次；补详情统一由后台 drain 串行做。
+    // 走 runNodeScript：超时连 Chrome 进程树一起杀，不再漏孤儿。
+    const out = await runNodeScript(script, { DETAIL_N: '0', ...(base ? { BASE: base } : {}) }, 15 * 60 * 1000, 'refresh');
     console.log(new Date().toISOString(), 'refresh ok', out.trim().split('\n').slice(-2).join(' | '));
   } catch (e) {
     console.log(new Date().toISOString(), 'refresh fail', String((e && e.message) || e).slice(0, 160));
@@ -343,24 +459,13 @@ async function pumpDetail() {
       lastWorkAt = Date.now();
       try {
         // 异步执行：同步的 execFileSync 会把整个 sidecar（含重签接口）卡住十几秒
-        const out = await new Promise((resolve, reject) => {
-          execFile(process.execPath, [new URL('./refetch-images.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
-            cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-            windowsHide: true,
-            // HEADLESS=1：后台抓取绝不弹窗抢焦点（以前每抓一条就新开一个可见窗口）
-            env: {
-              ...process.env,
-              ROWID: String(job.id),
-              HEADLESS: '1',
-              // 只有后台补齐(bg)跳图片；用户点开(open)和当前页预取(view)仍抓图，
-              // 保证"看得到的那几条"永远是完整的
-              SKIP_IMAGES: job.priority === 'bg' ? '1' : '0'
-            },
-            encoding: 'utf8',
-            maxBuffer: 1 << 26,
-            timeout: 3 * 60 * 1000,
-          }, (err, stdout) => (err ? reject(err) : resolve(stdout || '')));
-        });
+        // 走 runNodeScript：超时连 Chrome 进程树一起杀
+        const out = await runNodeScript('./refetch-images.mjs', {
+          ROWID: String(job.id),
+          // 只有后台补齐(bg)跳图片；用户点开(open)和当前页预取(view)仍抓图，
+          // 保证"看得到的那几条"永远是完整的
+          SKIP_IMAGES: job.priority === 'bg' ? '1' : '0',
+        }, 3 * 60 * 1000, 'detail');
         console.log(new Date().toISOString(), 'detail', job.id, job.priority, out.trim().split('\n').slice(-1)[0]);
       } catch (e) {
         console.log(new Date().toISOString(), 'detail fail', job.id, String((e && e.message) || e).slice(0, 120));
@@ -491,27 +596,15 @@ async function drainOnce() {
   const t0 = Date.now();
   let out = '';
   try {
-    out = await new Promise((resolve, reject) => {
-      execFile(process.execPath, [new URL('./refetch-images.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
-        cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-        windowsHide: true,
-        env: {
-          ...process.env,
-          IDS: ids.join(','),
-          HEADLESS: '1',
-          // 活帖实测 1~2 秒就返回；25 秒的 upper bound 会让 40 条一批撞上外层 12 分钟超时，
-          // 整批被 kill 后一条都没落库（历史上反复出现 drain fail 就是这个）。12 秒 + 每批封顶 5 个「打不开」足够。
-          GOTO_TIMEOUT: '12000',
-          EVAL_TIMEOUT: '15000',
-          STALL_MS: '120000',
-          // 这一档只要正文（图片由用户点开时补，和 bg 队列同口径）
-          SKIP_IMAGES: '1',
-        },
-        encoding: 'utf8',
-        maxBuffer: 1 << 26,
-        timeout: 12 * 60 * 1000,
-      }, (err, stdout) => (err ? reject(err) : resolve(stdout || '')));
-    });
+    out = await runNodeScript('./refetch-images.mjs', {
+      IDS: ids.join(','),
+      // 活帖实测 1~2 秒就返回；12 秒 + 每批封顶 5 个「打不开」足够，再长就是整批撞外层超时白跑。
+      GOTO_TIMEOUT: '12000',
+      EVAL_TIMEOUT: '15000',
+      STALL_MS: '120000',
+      // 这一档只要正文（图片由用户点开时补，和 bg 队列同口径）
+      SKIP_IMAGES: '1',
+    }, 12 * 60 * 1000, 'refetch-images');
   } catch (e) {
     drainStrikes += 1;
     drainUntil = Date.now() + Math.min(30 * 60 * 1000, drainStrikes * 5 * 60 * 1000);
@@ -785,6 +878,32 @@ async function ratioTick() {
 
 const server = http.createServer((req, res) => {
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+  const pathname = String(req.url || '').split('?')[0];
+  // 管理端「运行状态」页探活与概览用；/ping 只回答活着，/status 带队列/浏览器等运行时状态
+  if (req.method === 'GET' && pathname === '/ping') {
+    return send(200, { ok: true, service: 'resign-sidecar', pid: process.pid, uptimeSec: Math.round(process.uptime()) });
+  }
+  if (req.method === 'GET' && pathname === '/status') {
+    const uptimeSec = Math.round(process.uptime());
+    return send(200, {
+      ok: true,
+      service: 'resign-sidecar',
+      pid: process.pid,
+      uptimeSec,
+      startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+      node: process.version,
+      browserConnected: !!(browser && browser.isConnected()),
+      refreshing,
+      resignPending: pendingResigns,
+      resignCache: resignCache.size,
+      detailPending: detailQueue.length,
+      detailWorking: working,
+      downloadPending: dlQueue.length,
+      downloadWorking: dlWorking,
+      refreshMinutes: REFRESH_MINUTES,
+      rssPollMinutes: RSS_POLL_MINUTES,
+    });
+  }
   if (req.method === 'POST' && req.url.startsWith('/download')) {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -834,12 +953,13 @@ const server = http.createServer((req, res) => {
     let payload = {};
     try { payload = JSON.parse(body || '{}'); } catch (e) { return send(400, { error: 'bad json' }); }
     if (!payload.url) return send(400, { error: 'missing url' });
-    // 串行化：一个浏览器实例同时开太多标签会互相拖慢/被风控
+    // 纯 HTTP 快路径可并发，不再全局串行排队；缓存与 single-flight 仍在 resign() 内，
+    // 只有需要浏览器回退的任务会在 browserQueue 里串行。
     pendingResigns += 1;
-    queue = queue.then(async () => {
+    (async () => {
       const t0 = Date.now();
       try {
-        const cacheBefore = resignCache.has(payload.url) && (Date.now() - resignCache.get(payload.url).at) < RESIGN_CACHE_MS;
+        const cacheBefore = !!cacheHit(payload.url);
         // 先按库里当前主域名打开（老行的 url 可能还是已经死掉的旧主机）
         const target = await livePageUrl(payload.url);
         let fresh = await resign(target);
@@ -861,7 +981,7 @@ const server = http.createServer((req, res) => {
       } finally {
         pendingResigns = Math.max(0, pendingResigns - 1);
       }
-    });
+    })();
   });
 });
 

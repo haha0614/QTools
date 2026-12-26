@@ -9,7 +9,7 @@ import com.qtools.app.mapper.AppUserMapper;
  * 用户端账号「审核状态」判定（P5.79）
  *
  * <p><b>唯一真源</b>：注册写入什么状态、登录拒绝的文案、{@link AppJwtFilter} 每请求的拦截、
- * {@link AppTokenVerifier}（媒体模块验 token）的状态校验，全部调用本类，避免同一套
+ * {@link AppTokenVerifier}（验 token）的状态校验，全部调用本类，避免同一套
  * pending / rejected 文案散在各处 if 里漂移。</p>
  *
  * <p>口径（P5.81 起先看封禁、再看审核态）：</p>
@@ -60,7 +60,7 @@ public class AppUserGuard
     }
 
     /**
-     * 按 user_id 判定（鉴权过滤器、媒体 token 校验走这条：只查 status / review_note 三列）
+     * 按 user_id 判定（鉴权过滤器与 AppTokenVerifier 走这条：只查 status / review_note 三列）
      *
      * @return {@code null} 表示放行；非 null 是给用户看的拒绝文案
      */

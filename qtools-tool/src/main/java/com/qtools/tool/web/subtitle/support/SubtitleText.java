@@ -1,7 +1,7 @@
 package com.qtools.tool.web.subtitle.support;
 
 /**
- * 字幕链路用到的两个文本口径（原媒体站 {@code SynopsisText} 的子集）。
+ * 字幕链路用到的两个文本口径。
  *
  * <p>只保留 {@link SubtitleParser} 真正调用的两个方法：码点数与占位词归一化。</p>
  */

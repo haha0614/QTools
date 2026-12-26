@@ -43,10 +43,6 @@ public class WebPostController
     @Autowired
     private com.qtools.tool.web.support.WebOwnerResolver webOwnerResolver;
 
-    /** 整帖归档的后台泵（收藏入队、本地分段列表、源站变更检查） */
-    @Autowired
-    private com.qtools.tool.web.support.WebAutoImportService webAutoImportService;
-
     /**
      * 条目分页：{@code GET /api/tool/web/posts?source=mrds&page=1&size=24&q=&category=&tag=}
      *
@@ -153,7 +149,7 @@ public class WebPostController
     /** 资源根目录（-Dqtools.home），与抓取 sidecar 的 WEBROOT 保持一致 */
     private String home()
     {
-        return System.getProperty("qtools.home", "E:/111/project/QTools");
+        return System.getProperty("qtools.home", "E:/Work/QTools");
     }
 
     /**
@@ -220,9 +216,6 @@ public class WebPostController
             }
         }
         row.put("videos", videos);
-        // 「保存到视频站」已下线：自动入库链随媒体站一起删除，这里只剩 tool_web_download 里
-        // 历史记录的状态（mediaState / mediaPercent），mediaWork 恒为 null。
-        row.putAll(webAutoImportService.describe(id));
         // 播放器尺寸兜底：库里没有 ffprobe 比例时，用图集第一张的比例
         Object sourceId = row.get("sourceId");
         if (sourceId != null && row.get("imageRatio") == null)

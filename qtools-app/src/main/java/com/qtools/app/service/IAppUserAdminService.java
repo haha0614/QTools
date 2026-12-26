@@ -46,7 +46,7 @@ public interface IAppUserAdminService
     /** 解封：banned=0，原因与时间清空 */
     Map<String, Object> unban(Long id, Long operatorId);
 
-    /** 真删除：级联清 token / identity / 媒体归属绑定，返回被删除的用户名 */
+    /** 真删除：级联清 token / identity，返回被删除的用户名 */
     Map<String, Object> delete(Long id, String confirm, Long operatorId);
 
     /** 批量封禁 */

@@ -6,9 +6,8 @@ import org.springframework.stereotype.Component;
 /**
  * 视频双语字幕配置（前缀 {@code qtools.media.subtitle}，docs/视频字幕-实施交接.md §T8）
  *
- * <p>与 {@code qtools.media.llm.transcribe.*} 是两套东西：转写那套服务「内容梗概」的音频素材，
- * 只取开头 + 结尾两段、120 秒预算；字幕这套要<b>整片</b>转写，40 分钟预算、单独开线程池，
- * 所以配置独立，互不影响。</p>
+ * <p>字幕这套要<b>整片</b>转写，40 分钟预算、单独开线程池，
+ * 所以配置独立。</p>
  *
  * @author qtools
  */

@@ -1,14 +1,9 @@
 package com.qtools.tool.web.support;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import com.qtools.tool.web.service.WebResignService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -35,9 +30,6 @@ public class WebPostVideoUrlSelfCheck
 {
     private static final Logger log = LoggerFactory.getLogger(WebPostVideoUrlSelfCheck.class);
 
-    /** 下载/重签 sidecar */
-    private static final String SIDECAR = "http://127.0.0.1:8765";
-
     /** 对齐第 1 段时每轮扫多少个 id（见 {@link #alignVideoUrl()} 的注释） */
     private static final int HEAL_BATCH = 20000;
 
@@ -49,11 +41,12 @@ public class WebPostVideoUrlSelfCheck
 
     private final JdbcTemplate jdbc;
 
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final WebResignService resignService;
 
-    public WebPostVideoUrlSelfCheck(JdbcTemplate jdbc)
+    public WebPostVideoUrlSelfCheck(JdbcTemplate jdbc, WebResignService resignService)
     {
         this.jdbc = jdbc;
+        this.resignService = resignService;
     }
 
     /** 周期自愈：启动时跑一次，之后每 5 分钟再查一遍（运行期间也可能被写脏） */
@@ -217,13 +210,7 @@ public class WebPostVideoUrlSelfCheck
                     continue;
                 }
                 Long id = ((Number) row.get("id")).longValue();
-                String pageUrl = row.get("url") == null ? null : String.valueOf(row.get("url"));
-                if (pageUrl == null || pageUrl.isEmpty())
-                {
-                    failed += 1;
-                    continue;
-                }
-                if (resignOne(id, pageUrl))
+                if (resignOne(id))
                 {
                     fixed += 1;
                 }
@@ -247,49 +234,10 @@ public class WebPostVideoUrlSelfCheck
         t.start();
     }
 
-    /** 对单条走一次 sidecar 重签并回写 */
-    private boolean resignOne(Long id, String pageUrl)
+    /** 对单条走一次 Java 重签并回写（resign 成功时会写 DB） */
+    private boolean resignOne(Long id)
     {
-        try
-        {
-            String body = "{\"url\":\"" + pageUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(SIDECAR + "/resign"))
-                    .timeout(Duration.ofSeconds(60))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200)
-            {
-                return false;
-            }
-            com.alibaba.fastjson2.JSONObject json = com.alibaba.fastjson2.JSON.parseObject(resp.body());
-            List<String> urls = new ArrayList<>();
-            if (json != null && json.getJSONArray("urls") != null)
-            {
-                for (Object o : json.getJSONArray("urls"))
-                {
-                    String s = String.valueOf(o);
-                    if (s.startsWith("http"))
-                    {
-                        urls.add(s);
-                    }
-                }
-            }
-            if (urls.isEmpty())
-            {
-                return false;
-            }
-            jdbc.update("update tool_web_post set video_url = ?, video_urls = ?, video_count = ?, has_video = 1 "
-                    + "where id = ?", urls.get(0), com.alibaba.fastjson2.JSON.toJSONString(urls), urls.size(), id);
-            log.info("后台重签修复 id={} 共 {} 段", id, urls.size());
-            return true;
-        }
-        catch (Exception e)
-        {
-            log.warn("后台重签失败 id={} err={}", id, e.toString());
-            return false;
-        }
+        return resignService.resign(id, 0) != null;
     }
 
     private String firstHttpUrl(String raw)

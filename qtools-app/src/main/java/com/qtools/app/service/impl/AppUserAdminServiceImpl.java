@@ -4,7 +4,6 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,10 +72,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
 
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    /** 计数口径说明（给管理端详情用；媒体表按 owner_key 归属到账号） */
-    private static final String COUNTS_NOTE = "favoriteCount = media_owner.user_id 关联 media_favorite 的行数；"
-            + "playlistCount = 关联 media_playlist 的行数；媒体库的视频没有归属账号，videoCount 恒为 null（不是 0）";
-
     @Autowired
     private AppUserMapper appUserMapper;
 
@@ -91,13 +86,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
     private AppRoleResolver appRoleResolver;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(10);
-
-    /** 媒体表是否在本库（首次用到时查一次，之后缓存；缺席时计数一律 null 而不是让整页报错） */
-    private volatile Boolean mediaOwnerTable;
-
-    private volatile Boolean mediaFavoriteTable;
-
-    private volatile Boolean mediaPlaylistTable;
 
     @Override
     public TableDataInfo list(String status, String keyword, Integer page, Integer size)
@@ -117,11 +105,9 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
             if (offset < total)
             {
                 List<AppUser> users = appUserMapper.selectPage(statusValue, bannedValue, keywordValue, offset, sizeValue);
-                Map<Long, Map<String, Long>> counts = mediaCounts(users);
                 for (AppUser user : users)
                 {
                     Map<String, Object> view = adminView(user);
-                    putMediaCounts(view, user.getId(), counts);
                     rows.add(view);
                 }
             }
@@ -154,8 +140,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         Map<String, Object> view = adminView(user);
         // 详情带 avatar（编辑资料要显示当前头像），列表不带：MEDIUMTEXT 可能有 512KB，不能出现在每行
         view.put("avatar", user.getAvatar());
-        putMediaCounts(view, user.getId(), mediaCounts(Collections.singletonList(user)));
-        view.put("countsNote", COUNTS_NOTE);
         List<Map<String, Object>> identities = new ArrayList<>();
         for (AppUserIdentity identity : appUserIdentityMapper.selectByUserId(id))
         {
@@ -393,12 +377,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         AppUser user = requireUser(id);
         int tokens = appUserTokenMapper.deleteByUser(id);
         int identities = appUserIdentityMapper.deleteByUserId(id);
-        boolean mediaUnbound = false;
-        if (tableExists(1, "media_owner"))
-        {
-            appUserMapper.clearOwnerBinding(id);
-            mediaUnbound = true;
-        }
         appUserMapper.deleteById(id);
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -410,7 +388,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         Map<String, Object> cascaded = new LinkedHashMap<>();
         cascaded.put("tokens", tokens);
         cascaded.put("identities", identities);
-        cascaded.put("mediaOwnerUnbound", mediaUnbound);
         result.put("cascaded", cascaded);
         result.put("updatedBy", operatorId);
         return result;
@@ -607,6 +584,10 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         view.put("reviewedAt", format(user.getReviewedAt()));
         view.put("reviewedBy", user.getReviewedBy());
         view.put("hasPassword", user.getPasswordHash() != null && !user.getPasswordHash().isEmpty());
+        // 媒体站已独立为 QMedia，旧的收藏 / 播放列表 / 视频统计已下线：键保留、值恒为 null（不是 0）
+        view.put("favoriteCount", null);
+        view.put("playlistCount", null);
+        view.put("videoCount", null);
         return view;
     }
 
@@ -643,106 +624,6 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
             return "正常";
         }
         return "未知";
-    }
-
-    /** 某张表在不在（每个表只在第一次用到时查一次） */
-    private boolean tableExists(int slot, String tableName)
-    {
-        Boolean cached = slot == 1 ? mediaOwnerTable : (slot == 2 ? mediaFavoriteTable : mediaPlaylistTable);
-        if (cached == null)
-        {
-            boolean present;
-            try
-            {
-                present = appUserMapper.countTable(tableName) > 0;
-            }
-            catch (RuntimeException e)
-            {
-                present = false;
-            }
-            if (slot == 1)
-            {
-                mediaOwnerTable = present;
-            }
-            else if (slot == 2)
-            {
-                mediaFavoriteTable = present;
-            }
-            else
-            {
-                mediaPlaylistTable = present;
-            }
-            cached = present;
-        }
-        return Boolean.TRUE.equals(cached);
-    }
-
-    /** 收藏数 / 播放列表数一起算（都靠 media_owner.user_id 把 owner_key 归到账号） */
-    private Map<Long, Map<String, Long>> mediaCounts(List<AppUser> users)
-    {
-        Map<Long, Map<String, Long>> result = new HashMap<>();
-        if (users == null || users.isEmpty() || !tableExists(1, "media_owner"))
-        {
-            return result;
-        }
-        List<Long> ids = new ArrayList<>();
-        for (AppUser user : users)
-        {
-            if (user.getId() != null)
-            {
-                ids.add(user.getId());
-            }
-        }
-        if (ids.isEmpty())
-        {
-            return result;
-        }
-        collect(result, () -> appUserMapper.selectFavoriteCounts(ids), "favoriteCount");
-        collect(result, () -> appUserMapper.selectPlaylistCounts(ids), "playlistCount");
-        return result;
-    }
-
-    private static void collect(Map<Long, Map<String, Long>> target, java.util.function.Supplier<List<Map<String, Object>>> query,
-            String key)
-    {
-        try
-        {
-            for (Map<String, Object> row : query.get())
-            {
-                Object id = row.get("userId");
-                Object value = row.get("cnt");
-                if (id instanceof Number)
-                {
-                    long userId = ((Number) id).longValue();
-                    target.computeIfAbsent(userId, k -> new HashMap<>()).put(key,
-                            value instanceof Number ? ((Number) value).longValue() : 0L);
-                }
-            }
-        }
-        catch (RuntimeException e)
-        {
-            // 媒体表结构变动 / 权限不足不应该让「用户管理」整页失败：这一项计数留空
-        }
-    }
-
-    private void putMediaCounts(Map<String, Object> view, Long userId, Map<Long, Map<String, Long>> counts)
-    {
-        boolean ownerPresent = tableExists(1, "media_owner");
-        Map<String, Long> row = userId == null ? null : counts.get(userId);
-        view.put("favoriteCount", ownerPresent && tableExists(2, "media_favorite") ? value(row, "favoriteCount") : null);
-        view.put("playlistCount", ownerPresent && tableExists(3, "media_playlist") ? value(row, "playlistCount") : null);
-        // 媒体库里的视频没有归属账号列：给 null（不知道）而不是 0（真的没有），两者语义不同
-        view.put("videoCount", null);
-    }
-
-    private static Long value(Map<String, Long> row, String key)
-    {
-        if (row == null)
-        {
-            return 0L;
-        }
-        Long value = row.get(key);
-        return value == null ? 0L : value;
     }
 
     private static long count(Map<String, Object> row, String key)
