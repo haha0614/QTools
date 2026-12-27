@@ -3,6 +3,8 @@ package com.qtools.tool.web.service;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.qtools.tool.mapper.ToolWebPostMapper;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -38,6 +41,7 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -95,6 +99,26 @@ public class WebResignService
 
     private static final long CACHE_FALLBACK_MS = Long.getLong("qtools.resign.cacheFallbackSec", 90L) * 1000L;
 
+    /** 空闲预热重签：一轮最多 warm 这么多条（收藏最新 favLimit 条 / 置顶精选全部 / 最近播放 seenLimit 条 / 剩余补最新入库） */
+    private static final int WARM_BATCH_MAX = Integer.getInteger("qtools.resign.warm.batchMax", 100);
+
+    private static final int WARM_FAV_LIMIT = Integer.getInteger("qtools.resign.warm.favLimit", 10);
+
+    private static final int WARM_SEEN_LIMIT = Integer.getInteger("qtools.resign.warm.seenLimit", 10);
+
+    /** 单轮时间预算：到点就收手，剩下的留给下一轮 */
+    private static final long WARM_BUDGET_MS = Long.getLong("qtools.resign.warm.budgetMs", 8 * 60 * 1000L);
+
+    private static final long WARM_FAIL_BACKOFF_MS = Long.getLong("qtools.resign.warm.failBackoffSec", 30 * 60L) * 1000L;
+
+    private static final long WARM_FAIL_LONG_BACKOFF_MS = Long.getLong("qtools.resign.warm.failLongBackoffSec", 12 * 3600L) * 1000L;
+
+    /** 同一帖预热连续失败到这么多次就停 12 小时，否则只停 30 分钟 */
+    private static final int WARM_FAIL_STREAK = Integer.getInteger("qtools.resign.warm.failStreak", 3);
+
+    /** 一轮里连续这么多条失败（多为网络/代理断了）就提前结束本轮 */
+    private static final int WARM_ABORT_STREAK = Integer.getInteger("qtools.resign.warm.abortStreak", 5);
+
     private static final String SIDECAR = System.getProperty("qtools.resign.url", "http://127.0.0.1:8765");
 
     /** 重签纯 HTTP 的出口代理：系统属性优先（"direct" 强制直连），其次 HTTPS_PROXY/HTTP_PROXY，再其次 Windows 系统代理。
@@ -131,6 +155,36 @@ public class WebResignService
     private final AtomicLong resignFailed = new AtomicLong();
 
     private volatile Map<String, Object> resignLast;
+
+    /** 空闲预热重签的遥测与退避（与用户触发的重签分开记账，不冲掉运行状态页的用户重签记录） */
+    private final Deque<Map<String, Object>> warmRecent = new ArrayDeque<>();
+
+    private final Map<Long, Long> warmBackoff = new ConcurrentHashMap<>();
+
+    private final Map<Long, Integer> warmFailStreak = new ConcurrentHashMap<>();
+
+    private final AtomicLong warmFresh = new AtomicLong();
+
+    private final AtomicLong warmCached = new AtomicLong();
+
+    private final AtomicLong warmFailed = new AtomicLong();
+
+    private final AtomicLong warmRounds = new AtomicLong();
+
+    private volatile Map<String, Object> warmLastRun;
+
+    private volatile boolean warmRunning;
+
+    @Value("${qtools.resign.warm.enabled:true}")
+    private boolean warmEnabled;
+
+    @Value("${qtools.resign.warm.initialDelayMs:120000}")
+    private long warmInitialDelayMs;
+
+    @Value("${qtools.resign.warm.intervalMs:600000}")
+    private long warmIntervalMs;
+
+    private ScheduledExecutorService warmScheduler;
 
     private final Object[] locks = new Object[LOCK_STRIPES];
 
@@ -186,18 +240,30 @@ public class WebResignService
      */
     public String resign(Long id, int index, String staleUrl)
     {
+        return resignInternal(id, index, staleUrl, false, null);
+    }
+
+    /**
+     * 重签主体。warm=true 时是空闲预热调用：不占用户重签队列、不记用户重签记录、不排队宽高比探测；
+     * outRec 非空时把本次结果记录（ok/cached/ms/error/count）回填给调用方。
+     */
+    private String resignInternal(Long id, int index, String staleUrl, boolean warm, Map<String, Object> outRec)
+    {
         if (id == null)
         {
             return null;
         }
         long t0 = System.currentTimeMillis();
         long seq = resignSeq.incrementAndGet();
-        Map<String, Object> inflight = new LinkedHashMap<>();
-        inflight.put("seq", Long.valueOf(seq));
-        inflight.put("id", id);
-        inflight.put("index", Integer.valueOf(index));
-        inflight.put("startedAt", Long.valueOf(t0));
-        resignInflight.put(Long.valueOf(seq), inflight);
+        if (!warm)
+        {
+            Map<String, Object> inflight = new LinkedHashMap<>();
+            inflight.put("seq", Long.valueOf(seq));
+            inflight.put("id", id);
+            inflight.put("index", Integer.valueOf(index));
+            inflight.put("startedAt", Long.valueOf(t0));
+            resignInflight.put(Long.valueOf(seq), inflight);
+        }
         boolean ok = false;
         boolean cached = false;
         int count = 0;
@@ -231,7 +297,7 @@ public class WebResignService
             {
                 postMapper.updateVideoUrls(id, list.get(0), JSON.toJSONString(list), list.size());
             }
-            if (loaded.fresh && id > 0)
+            if (loaded.fresh && id > 0 && !warm)
             {
                 probeAndSaveRatiosAsync(id, list);
             }
@@ -258,13 +324,21 @@ public class WebResignService
         }
         finally
         {
-            resignInflight.remove(Long.valueOf(seq));
-            recordResign(id, index, t0, ok, cached, count, error);
+            if (!warm)
+            {
+                resignInflight.remove(Long.valueOf(seq));
+            }
+            Map<String, Object> rec = recordResign(id, index, t0, ok, cached, count, error, warm);
+            if (outRec != null)
+            {
+                outRec.putAll(rec);
+            }
         }
     }
 
     /** 记一条重签遥测（成功/失败/缓存命中都在内），最近 12 条给运行状态页用。 */
-    private void recordResign(Long id, int index, long t0, boolean ok, boolean cached, int count, String error)
+    private Map<String, Object> recordResign(Long id, int index, long t0, boolean ok, boolean cached, int count,
+            String error, boolean warm)
     {
         long now = System.currentTimeMillis();
         Map<String, Object> rec = new LinkedHashMap<>();
@@ -276,6 +350,31 @@ public class WebResignService
         rec.put("ms", Long.valueOf(now - t0));
         rec.put("cached", Boolean.valueOf(cached));
         rec.put("error", error);
+        if (warm)
+        {
+            rec.put("warm", Boolean.TRUE);
+            synchronized (warmRecent)
+            {
+                warmRecent.addFirst(rec);
+                while (warmRecent.size() > 12)
+                {
+                    warmRecent.removeLast();
+                }
+            }
+            if (!ok)
+            {
+                warmFailed.incrementAndGet();
+            }
+            else if (cached)
+            {
+                warmCached.incrementAndGet();
+            }
+            else
+            {
+                warmFresh.incrementAndGet();
+            }
+            return rec;
+        }
         synchronized (resignRecent)
         {
             resignRecent.addFirst(rec);
@@ -293,6 +392,7 @@ public class WebResignService
         {
             resignFailed.incrementAndGet();
         }
+        return rec;
     }
 
     /** 运行状态页「重签队列」用的实时遥测（正在处理的请求、最近 12 条、缓存与累计计数）。 */
@@ -336,6 +436,7 @@ public class WebResignService
         out.put("failed", Long.valueOf(resignFailed.get()));
         out.put("cacheSize", Integer.valueOf(cache.size()));
         out.put("cacheMax", Integer.valueOf(CACHE_MAX_ENTRIES));
+        out.put("warm", warmTelemetry());
         return out;
     }
 
@@ -1178,4 +1279,214 @@ public class WebResignService
             this.at = at;
         }
     }
+    // ------------------------------------------------------------------ 空闲预热重签
+
+    @PostConstruct
+    public void startWarmLoop()
+    {
+        if (!warmEnabled || warmIntervalMs <= 0)
+        {
+            log.info("warm resign 空闲预热未开启");
+            return;
+        }
+        long delay = Math.max(5000L, warmInitialDelayMs);
+        warmScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "web-resign-warm");
+            t.setDaemon(true);
+            return t;
+        });
+        warmScheduler.scheduleWithFixedDelay(() -> {
+            try
+            {
+                warmOnce();
+            }
+            catch (Throwable e)
+            {
+                log.warn("warm resign 调度异常 err={}", e.toString());
+            }
+        }, delay, warmIntervalMs, TimeUnit.MILLISECONDS);
+        log.info("warm resign 空闲预热已开启 initialDelay={}ms interval={}ms 每轮上限={} 收藏最新={} 最近播放={}",
+                Long.valueOf(delay), Long.valueOf(warmIntervalMs), Integer.valueOf(WARM_BATCH_MAX),
+                Integer.valueOf(WARM_FAV_LIMIT), Integer.valueOf(WARM_SEEN_LIMIT));
+    }
+
+    @PreDestroy
+    public void stopWarmLoop()
+    {
+        if (warmScheduler != null)
+        {
+            warmScheduler.shutdownNow();
+        }
+    }
+
+    /**
+     * 空闲预热一轮：收藏按时间倒序最新 WARM_FAV_LIMIT 条 → 置顶/精选全部 → 最近播放最新 WARM_SEEN_LIMIT 条 →
+     * 剩余名额按最新入库补齐；同一帖只算一次，总量 ≤ WARM_BATCH_MAX。缓存仍有效的直接命中，失败的按帖退避。
+     * 预热不占用户重签队列、不写用户重签记录（遥测单独记在 warm 下），也不排队宽高比探测。
+     */
+    public synchronized Map<String, Object> warmOnce()
+    {
+        if (warmRunning)
+        {
+            return warmLastRun;
+        }
+        warmRunning = true;
+        long t0 = System.currentTimeMillis();
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        int executed = 0;
+        int fresh = 0;
+        int cached = 0;
+        int failed = 0;
+        String aborted = null;
+        String error = null;
+        try
+        {
+            addWarmCandidates(ids, postMapper.selectWarmFavIds(WARM_FAV_LIMIT), t0);
+            addWarmCandidates(ids, postMapper.selectWarmFeaturedIds(WARM_BATCH_MAX), t0);
+            addWarmCandidates(ids, postMapper.selectWarmSeenIds(WARM_SEEN_LIMIT), t0);
+            if (ids.size() < WARM_BATCH_MAX)
+            {
+                addWarmCandidates(ids, postMapper.selectWarmLatestIds(WARM_BATCH_MAX + ids.size() + 50), t0);
+            }
+            int consecutiveFail = 0;
+            for (Long id : ids)
+            {
+                if (System.currentTimeMillis() - t0 > WARM_BUDGET_MS)
+                {
+                    aborted = "超出本轮时间预算";
+                    break;
+                }
+                Map<String, Object> rec = new LinkedHashMap<>();
+                String url = resignInternal(id, 0, null, true, rec);
+                executed++;
+                if (url != null && !url.isEmpty())
+                {
+                    consecutiveFail = 0;
+                    warmBackoff.remove(id);
+                    warmFailStreak.remove(id);
+                    if (Boolean.TRUE.equals(rec.get("cached")))
+                    {
+                        cached++;
+                    }
+                    else
+                    {
+                        fresh++;
+                    }
+                }
+                else
+                {
+                    failed++;
+                    consecutiveFail++;
+                    int streak = warmFailStreak.merge(id, Integer.valueOf(1),
+                            (a, b) -> Integer.valueOf(a.intValue() + b.intValue())).intValue();
+                    long until;
+                    if (streak >= WARM_FAIL_STREAK)
+                    {
+                        warmFailStreak.remove(id);
+                        until = System.currentTimeMillis() + WARM_FAIL_LONG_BACKOFF_MS;
+                    }
+                    else
+                    {
+                        until = System.currentTimeMillis() + WARM_FAIL_BACKOFF_MS;
+                    }
+                    warmBackoff.put(id, Long.valueOf(until));
+                    if (consecutiveFail >= WARM_ABORT_STREAK)
+                    {
+                        aborted = "连续失败 " + consecutiveFail + " 条，提前结束本轮";
+                        break;
+                    }
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            error = e.toString();
+            log.warn("warm resign 预热异常 err={}", e.toString());
+        }
+        finally
+        {
+            long ended = System.currentTimeMillis();
+            Map<String, Object> run = new LinkedHashMap<>();
+            run.put("startedAt", Long.valueOf(t0));
+            run.put("endedAt", Long.valueOf(ended));
+            run.put("ms", Long.valueOf(ended - t0));
+            run.put("selected", Integer.valueOf(ids.size()));
+            run.put("executed", Integer.valueOf(executed));
+            run.put("fresh", Integer.valueOf(fresh));
+            run.put("cached", Integer.valueOf(cached));
+            run.put("failed", Integer.valueOf(failed));
+            run.put("aborted", aborted);
+            run.put("error", error);
+            warmLastRun = run;
+            warmRounds.incrementAndGet();
+            warmRunning = false;
+            log.info("warm resign 本轮候选={} 执行={} 新签={} 缓存命中={} 失败={} 耗时={}ms{}", Integer.valueOf(ids.size()),
+                    Integer.valueOf(executed), Integer.valueOf(fresh), Integer.valueOf(cached), Integer.valueOf(failed),
+                    Long.valueOf(ended - t0), aborted == null ? "" : " (" + aborted + ")");
+        }
+        return warmLastRun;
+    }
+
+    private void addWarmCandidates(LinkedHashSet<Long> ids, List<Long> candidates, long now)
+    {
+        if (candidates == null)
+        {
+            return;
+        }
+        for (Long id : candidates)
+        {
+            if (id == null || ids.size() >= WARM_BATCH_MAX || ids.contains(id) || inWarmBackoff(id, now))
+            {
+                continue;
+            }
+            ids.add(id);
+        }
+    }
+
+    private boolean inWarmBackoff(Long id, long now)
+    {
+        Long until = warmBackoff.get(id);
+        if (until == null)
+        {
+            return false;
+        }
+        if (until.longValue() <= now)
+        {
+            warmBackoff.remove(id, until);
+            return false;
+        }
+        return true;
+    }
+
+    private Map<String, Object> warmTelemetry()
+    {
+        List<Map<String, Object>> recent = new ArrayList<>();
+        synchronized (warmRecent)
+        {
+            for (Map<String, Object> rec : warmRecent)
+            {
+                Map<String, Object> row = new LinkedHashMap<>(rec);
+                enrichMeta(row);
+                recent.add(row);
+            }
+        }
+        Map<String, Object> run = warmLastRun;
+        Map<String, Object> warm = new LinkedHashMap<>();
+        warm.put("running", Boolean.valueOf(warmRunning));
+        warm.put("enabled", Boolean.valueOf(warmEnabled && warmIntervalMs > 0));
+        warm.put("intervalMs", Long.valueOf(warmIntervalMs));
+        warm.put("budgetMs", Long.valueOf(WARM_BUDGET_MS));
+        warm.put("batchMax", Integer.valueOf(WARM_BATCH_MAX));
+        warm.put("favLimit", Integer.valueOf(WARM_FAV_LIMIT));
+        warm.put("seenLimit", Integer.valueOf(WARM_SEEN_LIMIT));
+        warm.put("fresh", Long.valueOf(warmFresh.get()));
+        warm.put("cached", Long.valueOf(warmCached.get()));
+        warm.put("failed", Long.valueOf(warmFailed.get()));
+        warm.put("rounds", Long.valueOf(warmRounds.get()));
+        warm.put("backoff", Integer.valueOf(warmBackoff.size()));
+        warm.put("lastRun", run == null ? null : new LinkedHashMap<>(run));
+        warm.put("recent", recent);
+        return warm;
+    }
+
 }

@@ -414,4 +414,38 @@
         where t.source = #{source} and t.tags is not null and t.tags != ''
         <include refid="blockTagFilter"/>
     </select>
+
+    <!-- 空闲预热重签候选池（只取有视频的帖子）；同一帖在多 owner 下重复收藏取最新时间 -->
+    <select id="selectWarmFavIds" resultType="java.lang.Long">
+        select p.id from tool_web_post p
+        join (select post_id, max(created_at) as t from tool_web_user_item where kind = 'fav' group by post_id) u
+          on u.post_id = p.id
+        where p.video_count &gt; 0
+        order by u.t desc, p.id desc
+        limit #{limit}
+    </select>
+
+    <select id="selectWarmFeaturedIds" resultType="java.lang.Long">
+        select p.id from tool_web_post p
+        where p.featured = 1 and p.video_count &gt; 0
+        order by case when p.featured_kind in ('pinned','both') then 0 else 1 end,
+                 case when p.home_rank is null then 999999 else p.home_rank end asc, p.id desc
+        limit #{limit}
+    </select>
+
+    <select id="selectWarmSeenIds" resultType="java.lang.Long">
+        select p.id from tool_web_post p
+        join (select post_id, max(created_at) as t from tool_web_user_item where kind = 'seen' group by post_id) u
+          on u.post_id = p.id
+        where p.video_count &gt; 0
+        order by u.t desc, p.id desc
+        limit #{limit}
+    </select>
+
+    <select id="selectWarmLatestIds" resultType="java.lang.Long">
+        select p.id from tool_web_post p
+        where p.video_count &gt; 0
+        order by p.created_at desc, p.id desc
+        limit #{limit}
+    </select>
 </mapper>

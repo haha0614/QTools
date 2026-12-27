@@ -120,4 +120,16 @@ public interface ToolWebPostMapper
     /** 某个 owner 的收藏 / 看过 id 列表（新的在前） */
     List<Long> selectUserItemIds(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
             @Param("limit") int limit);
+
+    /** 空闲预热重签候选：最近收藏的视频帖（按收藏时间倒序） */
+    List<Long> selectWarmFavIds(@Param("limit") int limit);
+
+    /** 空闲预热重签候选：置顶 / 精选的视频帖（置顶在前，再按首页排序） */
+    List<Long> selectWarmFeaturedIds(@Param("limit") int limit);
+
+    /** 空闲预热重签候选：最近看过的视频帖（按看过时间倒序） */
+    List<Long> selectWarmSeenIds(@Param("limit") int limit);
+
+    /** 空闲预热重签候选：最新入库的视频帖（按入库时间倒序） */
+    List<Long> selectWarmLatestIds(@Param("limit") int limit);
 }
