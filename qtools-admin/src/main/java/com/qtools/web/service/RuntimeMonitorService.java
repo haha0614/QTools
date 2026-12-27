@@ -1,9 +1,12 @@
 package com.qtools.web.service;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.lang.management.ManagementFactory;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -12,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -93,7 +97,119 @@ public class RuntimeMonitorService
         data.put("serverTime", LocalDateTime.now().format(FMT));
         data.put("sidecar", sidecarOverview());
         data.put("watchdog", watchdogOverview());
+        data.put("services", servicesOverview());
+        data.put("system", systemOverview());
         return data;
+    }
+
+    /** 本机各项服务（watchdog 巡检对象）：端口监听、进程、内存，一次 netstat + 一次 tasklist 拿全。 */
+    private Map<String, Object> servicesOverview()
+    {
+        Map<Integer, Long> listen = listenPids();
+        Map<Long, String[]> procs = processTable();
+        Object[][] defs = {
+            { "mysql", "MySQL", Integer.valueOf(3307), "qtools 数据库", "127.0.0.1:3307" },
+            { "redis", "Redis", Integer.valueOf(6379), "登录令牌 / 缓存", "127.0.0.1:6379" },
+            { "backend", "后端 Spring Boot", Integer.valueOf(8080), "qtools-admin.jar", "http://127.0.0.1:8080" },
+            { "nginx", "Nginx", Integer.valueOf(80), "80/443 反向代理与站点静态资源", "http://localhost/" },
+            { "sidecar", "重签 sidecar", Integer.valueOf(sidecarPort()), "8765 重签 / 预取 / 下载队列", "http://127.0.0.1:" + sidecarPort() + "/ping" },
+            { "ollama", "Ollama", Integer.valueOf(11434), "本地大模型服务", "http://127.0.0.1:11434" },
+        };
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Object[] d : defs)
+        {
+            int port = ((Integer) d[2]).intValue();
+            long pid = listen.getOrDefault(Integer.valueOf(port), 0L).longValue();
+            if (pid <= 0 && "backend".equals(d[0]))
+            {
+                pid = ProcessHandle.current().pid();
+            }
+            boolean listening = pid > 0 || (listen.isEmpty() && tcpProbe(port));
+            String[] pr = procs.get(pid);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", d[0]);
+            m.put("name", d[1]);
+            m.put("port", Integer.valueOf(port));
+            m.put("listening", Boolean.valueOf(listening));
+            m.put("pid", pid > 0 ? Long.valueOf(pid) : null);
+            m.put("processName", pr != null ? pr[0] : null);
+            m.put("memoryMb", pr != null && pr[1] != null ? Double.valueOf(pr[1]) : null);
+            m.put("role", d[3]);
+            m.put("url", d[4]);
+            list.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", list);
+        out.put("checkedAt", LocalDateTime.now().format(FMT));
+        return out;
+    }
+
+    /** 宿主与 JVM 概况：方便在运行状态页直接看出内存/磁盘/CPU 是否吃紧。 */
+    private Map<String, Object> systemOverview()
+    {
+        Map<String, Object> m = new LinkedHashMap<>();
+        try
+        {
+            m.put("hostname", InetAddress.getLocalHost().getHostName());
+        }
+        catch (Exception e)
+        {
+            m.put("hostname", System.getenv("COMPUTERNAME"));
+        }
+        m.put("os", System.getProperty("os.name") + " " + System.getProperty("os.version") + " (" + System.getProperty("os.arch") + ")");
+        m.put("javaVersion", System.getProperty("java.version"));
+        m.put("home", home().toString());
+        Runtime rt = Runtime.getRuntime();
+        m.put("jvmPid", Long.valueOf(ProcessHandle.current().pid()));
+        m.put("jvmUptimeSec", Long.valueOf(ManagementFactory.getRuntimeMXBean().getUptime() / 1000L));
+        m.put("heapUsedMb", round1((rt.totalMemory() - rt.freeMemory()) / 1048576.0));
+        m.put("heapTotalMb", round1(rt.totalMemory() / 1048576.0));
+        m.put("heapMaxMb", round1(rt.maxMemory() / 1048576.0));
+        m.put("cpuCount", Integer.valueOf(rt.availableProcessors()));
+        try
+        {
+            java.lang.management.OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
+            if (os instanceof com.sun.management.OperatingSystemMXBean sun)
+            {
+                double cpu = sun.getCpuLoad();
+                m.put("cpuLoad", cpu >= 0 ? Double.valueOf(Math.round(cpu * 1000.0) / 10.0) : null);
+                long total = sun.getTotalMemorySize();
+                long free = sun.getFreeMemorySize();
+                if (total > 0)
+                {
+                    m.put("memTotalMb", Long.valueOf(Math.round(total / 1048576.0)));
+                    m.put("memUsedMb", Long.valueOf(Math.round((total - free) / 1048576.0)));
+                    m.put("memUsedPercent", Double.valueOf(Math.round((total - free) * 1000.0 / total) / 10.0));
+                }
+            }
+        }
+        catch (Throwable t)
+        {
+            log.debug("读取系统负载失败 {}", t.toString());
+        }
+        try
+        {
+            Path root = home().getRoot();
+            FileStore store = Files.getFileStore(root);
+            long total = store.getTotalSpace();
+            long usable = store.getUsableSpace();
+            Map<String, Object> disk = new LinkedHashMap<>();
+            disk.put("drive", root != null ? root.toString() : null);
+            disk.put("totalGb", Double.valueOf(Math.round(total / 1073741824.0 * 10.0) / 10.0));
+            disk.put("freeGb", Double.valueOf(Math.round(usable / 1073741824.0 * 10.0) / 10.0));
+            disk.put("usedPercent", total > 0 ? Double.valueOf(Math.round((total - usable) * 1000.0 / total) / 10.0) : null);
+            m.put("disk", disk);
+        }
+        catch (Exception e)
+        {
+            m.put("disk", null);
+        }
+        return m;
+    }
+
+    private static double round1(double v)
+    {
+        return Math.round(v * 10.0) / 10.0;
     }
 
     private Map<String, Object> sidecarOverview()
@@ -787,6 +903,86 @@ public class RuntimeMonitorService
         {
             return false;
         }
+    }
+
+    /** 一次 netstat 解析所有 IPv4 监听端口 → pid */
+    private Map<Integer, Long> listenPids()
+    {
+        Map<Integer, Long> map = new HashMap<>();
+        try
+        {
+            CommandResult r = runCommand(Arrays.asList("netstat.exe", "-ano", "-p", "tcp"), 3000L, nativeCharset());
+            if (r.exit != 0)
+            {
+                return map;
+            }
+            Pattern pat = Pattern.compile("^\\s*TCP\\s+\\S+:(\\d+)\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$");
+            for (String line : r.output.split("\\r?\\n"))
+            {
+                Matcher m = pat.matcher(line);
+                if (m.matches())
+                {
+                    map.putIfAbsent(Integer.valueOf(Integer.parseInt(m.group(1))), Long.valueOf(Long.parseLong(m.group(2))));
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            log.debug("解析 netstat 失败 {}", e.toString());
+        }
+        return map;
+    }
+
+    /** 一次 tasklist 拿到 pid → {进程名, 内存MB} */
+    private Map<Long, String[]> processTable()
+    {
+        Map<Long, String[]> map = new HashMap<>();
+        try
+        {
+            CommandResult r = runCommand(Arrays.asList("tasklist.exe", "/FO", "CSV", "/NH"), 5000L, nativeCharset());
+            if (r.exit != 0)
+            {
+                return map;
+            }
+            for (String line : r.output.split("\\r?\\n"))
+            {
+                List<String> fields = new ArrayList<>();
+                Matcher m = CSV_FIELD.matcher(line);
+                while (m.find())
+                {
+                    fields.add(m.group(1));
+                }
+                if (fields.size() < 5)
+                {
+                    continue;
+                }
+                long pid;
+                try
+                {
+                    pid = Long.parseLong(fields.get(1).trim());
+                }
+                catch (NumberFormatException e)
+                {
+                    continue;
+                }
+                Double mb = null;
+                try
+                {
+                    String num = fields.get(4).replace(",", "").replace("K", "").trim();
+                    mb = Double.valueOf(Math.round(Double.parseDouble(num) / 1024.0 * 10.0) / 10.0);
+                }
+                catch (NumberFormatException e)
+                {
+                    mb = null;
+                }
+                map.put(Long.valueOf(pid), new String[] { fields.get(0), mb == null ? null : String.valueOf(mb) });
+            }
+        }
+        catch (Exception e)
+        {
+            log.debug("读取进程表失败 {}", e.toString());
+        }
+        return map;
     }
 
     private long netstatListenPid(int port)

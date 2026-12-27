@@ -6,6 +6,26 @@ import { chromium } from 'playwright-core';
 import { sqlAsync } from '../lib/db.mjs';
 import { fetchText } from './lib/collect.mjs';
 
+// ---- 运行状态遥测（GET /status 和管理端「运行状态」页读这里）----
+// 只记录最近若干条与当前任务，不落库、不改变任何队列行为。
+const telemetry = {
+  detail: { current: null, last: null, recent: [], done: 0, failed: 0 },
+  drain: { running: false, current: null, last: null, batches: 0, okTotal: 0 },
+  download: { current: null, last: null, recent: [] },
+  resign: { inflight: [], last: null, recent: [] },
+  refresh: { running: false, lastStartAt: 0, lastEndAt: 0, lastOk: null, lastMessage: '', durationMs: 0, lastQuick: null },
+  rss: { running: false, lastStartAt: 0, lastEndAt: 0, lastOk: null, lastSummary: '', lastIds: [], durationMs: 0 },
+  ratios: { running: false, lastAt: 0, lastId: null, everyMinutes: 2 },
+  chromeSweep: { lastAt: 0, everyMinutes: 10 },
+};
+function pushRecent(list, item, max = 12) {
+  list.unshift(item);
+  if (list.length > max) list.length = max;
+}
+function errText(e, max = 160) {
+  return String((e && e.message) || e || '').slice(0, max);
+}
+
 // 重签 sidecar：源站详情页的播放器配置 JSON 直接写在 HTML 里，普通 HTTP 请求
 // 经 collect.fetchText 解掉 403 PoW 挑战即可拿到（典型 0.3~1.5s）；
 // HTTP 取不到时才回退真浏览器渲染。后端播放列表失效时同步 POST 过来，
@@ -65,6 +85,7 @@ function runNodeScript(scriptRel, envExtra, timeoutMs, label) {
  * 只认父进程存活判断，不动正在干活的实例（它们的父 node 还活着）。
  */
 function sweepOrphanChrome() {
+  telemetry.chromeSweep.lastAt = Date.now();
   const ps = [
     '$alive=@{};',
     'Get-Process -EA SilentlyContinue | ForEach-Object { $alive[$_.Id]=1 };',
@@ -364,6 +385,8 @@ async function syncSourceHost() {
 async function runRefresh(quick) {
   if (refreshing) return;
   refreshing = true;
+  const r0 = Date.now();
+  telemetry.refresh = { ...telemetry.refresh, running: true, lastStartAt: r0, lastQuick: !!quick };
   await syncSourceHost();
   const script = quick ? './refresh-quick.mjs' : './refresh-latest.mjs';
   // 从库里主域名推基址，换域名后子进程自动跟上（脚本里的默认值只是兜底）
@@ -375,11 +398,19 @@ async function runRefresh(quick) {
     // 走 runNodeScript：超时连 Chrome 进程树一起杀，不再漏孤儿。
     // CRAWLER=browser：列表/归档页纯 HTTP 已被 Cloudflare 挑战挡死（403），改由无头 Chrome 取回 HTML 再走同一套解析。
     const out = await runNodeScript(script, { DETAIL_N: '0', CRAWLER: process.env.CRAWLER || 'browser', ...(base ? { BASE: base } : {}) }, 15 * 60 * 1000, 'refresh');
-    console.log(new Date().toISOString(), 'refresh ok', out.trim().split('\n').slice(-2).join(' | '));
+    const tail = out.trim().split('\n').slice(-2).join(' | ').slice(0, 240);
+    console.log(new Date().toISOString(), 'refresh ok', tail);
+    telemetry.refresh.lastOk = true;
+    telemetry.refresh.lastMessage = tail;
   } catch (e) {
     console.log(new Date().toISOString(), 'refresh fail', String((e && e.message) || e).slice(0, 160));
+    telemetry.refresh.lastOk = false;
+    telemetry.refresh.lastMessage = errText(e);
   } finally {
     refreshing = false;
+    telemetry.refresh.running = false;
+    telemetry.refresh.lastEndAt = Date.now();
+    telemetry.refresh.durationMs = Date.now() - r0;
   }
 }
 
@@ -389,6 +420,8 @@ async function runRefresh(quick) {
 // （10 条全中），此时立刻补跑一次全量刷新，避免漏帖。
 async function runRssPoll() {
   if (refreshing) return;
+  const s0 = Date.now();
+  telemetry.rss = { ...telemetry.rss, running: true, lastStartAt: s0 };
   const base = await sourceBase();
   try {
     const out = await new Promise((resolve, reject) => {
@@ -411,12 +444,22 @@ async function runRssPoll() {
       const added = enqueueDetail(ids, 'bg');
       console.log(new Date().toISOString(), 'rss new', ids.length, 'queued', added);
     }
+    telemetry.rss.lastOk = true;
+    telemetry.rss.lastSummary = summary.slice(0, 160);
+    telemetry.rss.lastIds = ids.slice(0, 50);
     if (out.includes('SATURATED=1')) {
       console.log(new Date().toISOString(), 'rss saturated -> full refresh');
       runRefresh(false);
     }
   } catch (e) {
     console.log(new Date().toISOString(), 'rss fail', String((e && e.message) || e).slice(0, 160));
+    telemetry.rss.lastOk = false;
+    telemetry.rss.lastSummary = errText(e);
+    telemetry.rss.lastIds = [];
+  } finally {
+    telemetry.rss.running = false;
+    telemetry.rss.lastEndAt = Date.now();
+    telemetry.rss.durationMs = Date.now() - s0;
   }
 }
 
@@ -485,6 +528,9 @@ async function pumpDetail() {
       detailQueue.sort((a, b) => (rankOf(a.priority) - rankOf(b.priority)) || (a.at - b.at));
       const job = detailQueue.shift();
       lastWorkAt = Date.now();
+      const j0 = Date.now();
+      telemetry.detail.current = { id: job.id, priority: job.priority, startedAt: j0, elapsedMs: 0 };
+      let rec = null;
       try {
         // 异步执行：同步的 execFileSync 会把整个 sidecar（含重签接口）卡住十几秒
         // 走 runNodeScript：超时连 Chrome 进程树一起杀
@@ -494,10 +540,18 @@ async function pumpDetail() {
           // 保证"看得到的那几条"永远是完整的
           SKIP_IMAGES: job.priority === 'bg' ? '1' : '0',
         }, 3 * 60 * 1000, 'detail');
-        console.log(new Date().toISOString(), 'detail', job.id, job.priority, out.trim().split('\n').slice(-1)[0]);
+        const lastLine = out.trim().split('\n').slice(-1)[0] || '';
+        console.log(new Date().toISOString(), 'detail', job.id, job.priority, lastLine);
+        rec = { id: job.id, priority: job.priority, ok: true, at: Date.now(), ms: Date.now() - j0, message: lastLine.slice(0, 200) };
+        telemetry.detail.done += 1;
       } catch (e) {
         console.log(new Date().toISOString(), 'detail fail', job.id, String((e && e.message) || e).slice(0, 120));
+        rec = { id: job.id, priority: job.priority, ok: false, at: Date.now(), ms: Date.now() - j0, message: errText(e) };
+        telemetry.detail.failed += 1;
       }
+      telemetry.detail.current = null;
+      telemetry.detail.last = rec;
+      pushRecent(telemetry.detail.recent, rec);
     }
   } finally {
     working = false;
@@ -630,7 +684,16 @@ async function drainOnce() {
     }
   }
   const t0 = Date.now();
+  telemetry.drain.running = true;
+  telemetry.drain.current = { count: ids.length, firstId: ids[0], lastId: ids[ids.length - 1], startedAt: t0, wrapped };
   let out = '';
+  const finishDrain = (patch) => {
+    telemetry.drain.running = false;
+    telemetry.drain.current = null;
+    telemetry.drain.batches += 1;
+    if (Number(patch.ok) > 0) telemetry.drain.okTotal += Number(patch.ok);
+    telemetry.drain.last = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), cursor: drainCursor, wrapped, ...patch };
+  };
   try {
     out = await runNodeScript('./refetch-images.mjs', {
       IDS: ids.join(','),
@@ -645,6 +708,7 @@ async function drainOnce() {
     drainStrikes += 1;
     drainUntil = Date.now() + Math.min(30 * 60 * 1000, drainStrikes * 5 * 60 * 1000);
     console.log(new Date().toISOString(), 'drain fail', String((e && e.message) || e).slice(0, 120), '| strikes', drainStrikes);
+    finishDrain({ ok: 0, total: ids.length, error: errText(e, 200), strikes: drainStrikes, backoffUntil: drainUntil });
     return;
   }
   const secs = Math.round((Date.now() - t0) / 1000);
@@ -652,6 +716,7 @@ async function drainOnce() {
   if (/Just a moment|challenge-platform|cf-challenge/i.test(out)) {
     drainUntil = Date.now() + DRAIN_BLOCK_STOP_MS;
     console.log(new Date().toISOString(), 'drain 停 2 小时：输出里出现 Cloudflare 挑战');
+    finishDrain({ ok: 0, total: ids.length, error: '输出里出现 Cloudflare 挑战，停 2 小时', strikes: drainStrikes, backoffUntil: drainUntil });
     return;
   }
   const done = /done (\d+) \/ (\d+)/.exec(out);
@@ -661,10 +726,12 @@ async function drainOnce() {
     drainStrikes += 1;
     drainUntil = Date.now() + (drainStrikes >= 3 ? 30 * 60 * 1000 : drainStrikes * 5 * 60 * 1000);
     console.log(new Date().toISOString(), 'drain 空跑 ok 0/' + total, '| cursor', drainCursor, '| strikes', drainStrikes);
+    finishDrain({ ok, total, error: '整批 0 条成功（空跑）', strikes: drainStrikes, backoffUntil: drainUntil });
     return;
   }
   drainStrikes = 0;
   console.log(new Date().toISOString(), 'drain ok ' + ok + '/' + total, '|', secs + 's', '| cursor', drainCursor, wrapped ? '| 新一轮' : '');
+  finishDrain({ ok, total, error: null, strikes: 0, backoffUntil: 0 });
 }
 
 let drainLastBeat = 0;
@@ -747,6 +814,12 @@ function enqueueDownload(id, index) {
   return true;
 }
 
+function recordDownload(rec) {
+  telemetry.download.last = rec;
+  pushRecent(telemetry.download.recent, rec);
+  telemetry.download.current = null;
+}
+
 async function pumpDownload() {
   if (dlWorking) return;
   dlWorking = true;
@@ -754,17 +827,28 @@ async function pumpDownload() {
     while (dlQueue.length) {
       const key = dlQueue.shift();
       const [idStr, idxStr] = String(key).split(':');
+      telemetry.download.current = {
+        key, id: Number(idStr), index: Number(idxStr) || 0,
+        startedAt: Date.now(), elapsedMs: 0, phase: '排队出队', percent: 0, durationSec: 0,
+      };
       await downloadOne(Number(idStr), Number(idxStr) || 0);
     }
   } finally {
     dlWorking = false;
+    telemetry.download.current = null;
   }
 }
 
 async function downloadOne(id, index) {
+  const cur = telemetry.download.current;
+  const mark = (phase, extra) => { if (cur) Object.assign(cur, { phase }, extra || {}); };
+  const t0 = Date.now();
   // 多段视频：index 0 存 video.mp4，其余存 v2.mp4 / v3.mp4 …（批量打包时按段命名）
   const row = await sqlOne('select source_id, ifnull(video_url,\'\'), ifnull(video_urls,\'\') from tool_web_post where id=' + id + ';');
-  if (!row) return;
+  if (!row) {
+    recordDownload({ at: Date.now(), id, index, ok: false, secs: 0, sizeMb: 0, message: '帖不存在' });
+    return;
+  }
   const [sid, mainUrl, urlsJson] = row.split('\t');
   // index>0 时绝不退回主地址：主地址是第 1 段，退回去就会把第 1 段存成第 N 段
   // （f15913319102 与 base/-11 三份字节相同就是这么来的）
@@ -777,6 +861,7 @@ async function downloadOne(id, index) {
   if (!sid) {
     const why = '没有可下载地址';
     await sqlOne("update tool_web_post set download_state='error', download_error='" + why + "' where id=" + id + ';');
+    recordDownload({ at: Date.now(), id, index, ok: false, secs: 0, sizeMb: 0, message: why });
     return;
   }
   const dir = WEBROOT + '/' + sid;
@@ -789,7 +874,7 @@ async function downloadOne(id, index) {
   } catch (e) { /* 已存在 */ }
 
   await sqlOne("update tool_web_post set download_state='running', download_percent=0, download_error=null where id=" + id + ';');
-  const t0 = Date.now();
+  mark('重签地址');
   try {
     // 地址经常已过期（源站 auth_key 有时效）：下载前先重签一次拿最新地址，
     // 否则 ffmpeg 直接 403，用户只看到"下载失败"却不知道是签名问题。
@@ -829,6 +914,7 @@ async function downloadOne(id, index) {
       throw new Error('第' + (index + 1) + '段没有可用地址（源站已删或重签只解析到部分段）');
     }
     // 时长用于算进度（ffprobe 很快，失败就按未知处理）
+    mark('探测时长');
     let duration = 0;
     try {
       duration = await new Promise((resolve) => {
@@ -837,6 +923,7 @@ async function downloadOne(id, index) {
       });
     } catch (e) { duration = 0; }
 
+    mark('下载中', { durationSec: duration });
     await new Promise((resolve, reject) => {
       const args = [
         '-hide_banner', '-loglevel', 'error',
@@ -852,6 +939,7 @@ async function downloadOne(id, index) {
           const m = String(buf).match(/out_time_ms=(\d+)/);
           if (!m || !duration) return;
           const pct = Math.min(99, Math.round((Number(m[1]) / 1e6 / duration) * 100));
+          if (cur) cur.percent = pct;
           if (pct >= lastPct + 5) {
             lastPct = pct;
             sqlOne('update tool_web_post set download_percent=' + pct + ' where id=' + id + ';');
@@ -881,11 +969,14 @@ async function downloadOne(id, index) {
     }
     await sqlOne("update tool_web_post set download_state='" + (allThere ? 'done' : 'running') + "', download_percent=" + (allThere ? 100 : 99) + ", video_file='/web/" + sid + "/" + name + "', downloaded_at=now() where id=" + id + ';');
     console.log(new Date().toISOString(), 'download', id, 'ok', (size / 1048576).toFixed(1) + 'MB', ((Date.now() - t0) / 1000).toFixed(0) + 's');
+    if (cur) cur.percent = 100;
+    recordDownload({ at: Date.now(), id, index, ok: true, secs: Math.round((Date.now() - t0) / 1000), sizeMb: Number((size / 1048576).toFixed(1)), message: name });
   } catch (e) {
     try { if (fs.existsSync(part)) fs.unlinkSync(part); } catch (e2) { /* 留着也无害 */ }
     const msg = String((e && e.message) || e).slice(0, 200).replace(/'/g, ' ');
     await sqlOne("update tool_web_post set download_state='error', download_error='" + msg + "' where id=" + id + ';');
     console.log(new Date().toISOString(), 'download', id, 'fail', msg.slice(0, 120));
+    recordDownload({ at: Date.now(), id, index, ok: false, secs: Math.round((Date.now() - t0) / 1000), sizeMb: 0, message: msg });
   }
 }
 
@@ -903,6 +994,9 @@ async function ratioTick() {
   if (!pick.length) return;
   for (const id of pick) ratioTried.add(id);
   if (ratioTried.size > 5000) ratioTried = new Set();
+  telemetry.ratios.running = true;
+  telemetry.ratios.lastAt = Date.now();
+  telemetry.ratios.lastId = pick[pick.length - 1];
   for (const id of pick) {
     const raw = await sqlOne('select ifnull(video_urls,\'\') from tool_web_post where id=' + id + ';');
     let urls = [];
@@ -910,6 +1004,122 @@ async function ratioTick() {
     if (!Array.isArray(urls) || !urls.length) continue;
     await probeAndSaveRatios(id, urls);
   }
+  telemetry.ratios.running = false;
+}
+
+let dbStatsCache = { at: 0, data: null };
+async function dbStats() {
+  if (dbStatsCache.data && Date.now() - dbStatsCache.at < 10000) return dbStatsCache.data;
+  try {
+    const out = String((await sqlAsync(
+      "select count(*), sum(content_text is not null and content_text <> ''), sum(content_text is null), "
+      + "sum(video_count > 0), sum(download_state='done'), sum(download_state='running'), sum(download_state='error'), "
+      + "max(created_at), max(updated_at) from tool_web_post;", { maxBuffer: 1 << 20 })) || '').trim();
+    const c = out.split('\t');
+    const n = (i) => Number(c[i]) || 0;
+    const data = {
+      totalPosts: n(0), hasDetail: n(1), pendingDetail: n(2), videoPosts: n(3),
+      downloadDone: n(4), downloadRunning: n(5), downloadError: n(6),
+      latestCreatedAt: (c[7] || '').trim() || null,
+      latestUpdatedAt: (c[8] || '').trim() || null,
+      deadLinks: readDead().size,
+      at: Date.now(),
+    };
+    dbStatsCache = { at: Date.now(), data };
+    return data;
+  } catch (e) {
+    return dbStatsCache.data;
+  }
+}
+
+const DETAIL_RANK = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : 2);
+
+/** 组装 /status：旧的扁平字段全部保留（兼容旧调用），新增 queues / tasks / db 三块给管理端展示。 */
+async function buildStatus() {
+  const now = Date.now();
+  const detailItems = detailQueue.slice()
+    .sort((a, b) => (DETAIL_RANK(a.priority) - DETAIL_RANK(b.priority)) || (a.at - b.at))
+    .map((q) => ({ id: q.id, priority: q.priority, enqueuedAt: q.at, waitMs: Math.max(0, now - q.at) }));
+  const dlItems = dlQueue.slice(0, 200).map((k) => {
+    const parts = String(k).split(':');
+    return { key: k, id: Number(parts[0]), index: Number(parts[1]) || 0 };
+  });
+  const withElapsed = (o) => (o ? { ...o, elapsedMs: Math.max(0, now - o.startedAt) } : null);
+  const db = await dbStats();
+  return {
+    ok: true,
+    service: 'resign-sidecar',
+    now,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    startedAt: new Date(now - process.uptime() * 1000).toISOString(),
+    node: process.version,
+    browserConnected: !!(browser && browser.isConnected()),
+    refreshing,
+    resignPending: pendingResigns,
+    resignCache: resignCache.size,
+    detailPending: detailQueue.length,
+    detailWorking: working,
+    downloadPending: dlQueue.length,
+    downloadWorking: dlWorking,
+    refreshMinutes: REFRESH_MINUTES,
+    rssPollMinutes: RSS_POLL_MINUTES,
+    queues: {
+      resign: {
+        pending: pendingResigns,
+        inflight: telemetry.resign.inflight.map((x) => ({ ...x, waitMs: Math.max(0, now - x.at) })),
+        cacheSize: resignCache.size,
+        cacheMax: RESIGN_CACHE_MAX,
+        last: telemetry.resign.last,
+        recent: telemetry.resign.recent,
+      },
+      detail: {
+        pending: detailQueue.length,
+        working,
+        current: withElapsed(telemetry.detail.current),
+        oldestWaitMs: detailItems.length ? detailItems[0].waitMs : 0,
+        counts: {
+          open: detailQueue.filter((q) => q.priority === 'open').length,
+          view: detailQueue.filter((q) => q.priority === 'view').length,
+          bg: detailQueue.filter((q) => q.priority === 'bg').length,
+        },
+        maxQueue: DETAIL_QUEUE_MAX,
+        items: detailItems,
+        done: telemetry.detail.done,
+        failed: telemetry.detail.failed,
+        last: telemetry.detail.last,
+        recent: telemetry.detail.recent,
+        drain: {
+          enabled: DRAIN_ENABLED,
+          batch: DRAIN_BATCH,
+          cursor: drainCursor,
+          backoff: drainUntil > now,
+          backoffUntil: drainUntil,
+          strikes: drainStrikes,
+          running: telemetry.drain.running,
+          current: withElapsed(telemetry.drain.current),
+          last: telemetry.drain.last,
+          batches: telemetry.drain.batches,
+          okTotal: telemetry.drain.okTotal,
+        },
+      },
+      download: {
+        pending: dlQueue.length,
+        working: dlWorking,
+        current: withElapsed(telemetry.download.current),
+        items: dlItems,
+        last: telemetry.download.last,
+        recent: telemetry.download.recent,
+      },
+    },
+    tasks: {
+      refresh: { ...telemetry.refresh, everyMinutes: REFRESH_MINUTES, running: refreshing },
+      rss: { ...telemetry.rss, everyMinutes: RSS_POLL_MINUTES },
+      ratios: { ...telemetry.ratios },
+      chromeSweep: { ...telemetry.chromeSweep },
+    },
+    db,
+  };
 }
 
 const server = http.createServer((req, res) => {
@@ -920,25 +1130,8 @@ const server = http.createServer((req, res) => {
     return send(200, { ok: true, service: 'resign-sidecar', pid: process.pid, uptimeSec: Math.round(process.uptime()) });
   }
   if (req.method === 'GET' && pathname === '/status') {
-    const uptimeSec = Math.round(process.uptime());
-    return send(200, {
-      ok: true,
-      service: 'resign-sidecar',
-      pid: process.pid,
-      uptimeSec,
-      startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
-      node: process.version,
-      browserConnected: !!(browser && browser.isConnected()),
-      refreshing,
-      resignPending: pendingResigns,
-      resignCache: resignCache.size,
-      detailPending: detailQueue.length,
-      detailWorking: working,
-      downloadPending: dlQueue.length,
-      downloadWorking: dlWorking,
-      refreshMinutes: REFRESH_MINUTES,
-      rssPollMinutes: RSS_POLL_MINUTES,
-    });
+    buildStatus().then((st) => send(200, st)).catch((e) => send(500, { ok: false, error: errText(e) }));
+    return undefined;
   }
   if (req.method === 'POST' && req.url.startsWith('/download')) {
     let body = '';
@@ -992,10 +1185,14 @@ const server = http.createServer((req, res) => {
     // 纯 HTTP 快路径可并发，不再全局串行排队；缓存与 single-flight 仍在 resign() 内，
     // 只有需要浏览器回退的任务会在 browserQueue 里串行。
     pendingResigns += 1;
+    const entry = { at: Date.now(), urlTail: String(payload.url).slice(-24), id: payload.id || null };
+    telemetry.resign.inflight.push(entry);
+    const t0 = Date.now();
+    const finishResign = (rec) => { telemetry.resign.last = rec; pushRecent(telemetry.resign.recent, rec); };
     (async () => {
-      const t0 = Date.now();
+      let cacheBefore = false;
       try {
-        const cacheBefore = !!cacheHit(payload.url);
+        cacheBefore = !!cacheHit(payload.url);
         // 先按库里当前主域名打开（老行的 url 可能还是已经死掉的旧主机）
         const target = await livePageUrl(payload.url);
         let fresh = await resign(target);
@@ -1006,16 +1203,23 @@ const server = http.createServer((req, res) => {
         const list = Array.isArray(fresh) ? fresh : (fresh ? [fresh] : []);
         const cached = cacheBefore;
         console.log(new Date().toISOString(), 'resign', payload.url.slice(-24), '->', list.length ? list.length + ' 条' : 'empty', (Date.now() - t0) + 'ms', cached ? '(cache)' : '');
-        if (!list.length) return send(502, { error: 'no m3u8 found' });
+        if (!list.length) {
+          finishResign({ at: Date.now(), urlTail: entry.urlTail, id: entry.id, ok: false, count: 0, ms: Date.now() - t0, cached, error: 'no m3u8 found' });
+          return send(502, { error: 'no m3u8 found' });
+        }
         // 同时给 url（兼容旧调用）和 urls（多视频按 index 取）
         send(200, { url: list[0], urls: list });
+        finishResign({ at: Date.now(), urlTail: entry.urlTail, id: entry.id, ok: true, count: list.length, ms: Date.now() - t0, cached, error: null });
         // 顺序探测宽高比并入库（后台跑，不占重签响应时间）
         if (payload.id) setImmediate(() => { probeAndSaveRatios(payload.id, list); });
       } catch (e) {
         console.log(new Date().toISOString(), 'resign failed', String(e.message).slice(0, 120));
+        finishResign({ at: Date.now(), urlTail: entry.urlTail, id: entry.id, ok: false, count: 0, ms: Date.now() - t0, cached: cacheBefore, error: errText(e, 200) });
         send(502, { error: String(e.message).slice(0, 200) });
       } finally {
         pendingResigns = Math.max(0, pendingResigns - 1);
+        const k = telemetry.resign.inflight.indexOf(entry);
+        if (k >= 0) telemetry.resign.inflight.splice(k, 1);
       }
     })();
   });
