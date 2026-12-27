@@ -147,6 +147,14 @@
         limit 1
     </select>
 
+    <!-- 合集帖正文里的 link block（源站 /archives/N/）：按 (source, source_id) 唯一键批量反查本站帖子摘要 -->
+    <select id="selectPostBriefBySourceIds" resultType="java.util.LinkedHashMap">
+        select id, source_id as sourceId, title, cover, video_count as videoCount, image_count as imageCount
+        from tool_web_post
+        where source = #{source} and source_id in
+        <foreach collection="sourceIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+    </select>
+
     <!-- 播放地址是签名 HLS，只有播放代理会用到，单独取一列 -->
     <!--
       按日期跳转的定位锚点：当天在当前筛选与列表排序下最靠前的一条真实帖子。

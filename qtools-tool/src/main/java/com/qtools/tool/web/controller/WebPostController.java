@@ -94,8 +94,10 @@ public class WebPostController
         row.put("tags", WebPostRows.splitTags(row.get("tags")));
         row.put("cover", WebPostRows.versionedCover(row.get("cover")));
         // content 存的是 JSON 字符串：直接回给前端让 Vant/Vue 自己解析，避免后端再序列化一次
-        row.put("blocks", parseBlocks(row.get("content")));
+        List<Map<String, Object>> blocks = parseBlocks(row.get("content"));
+        row.put("blocks", blocks);
         row.remove("content");
+        enrichLinkBlocks(row, blocks);
         // 多视频：把 video_urls（JSON 数组）展开成列表给前端；老数据只有 video_url 时退回单元素
         List<String> videos = new ArrayList<>();
         Object rawUrls = row.remove("videoUrls");
@@ -297,6 +299,69 @@ public class WebPostController
         out.put("page", (int) (offset / safeSize) + 1);
         out.put("size", safeSize);
         return out;
+    }
+
+    /**
+     * 合集帖正文里的 link 块（源站 /archives/N/ 链接）：按 (source, source_id) 反查本站帖子，
+     * 补上 postId / title / cover / videoCount / imageCount —— 前端据此渲染可点击的卡片。
+     * 库里还没有的目标帖留 postId=null，前端退回源站外链。
+     */
+    private void enrichLinkBlocks(Map<String, Object> row, List<Map<String, Object>> blocks)
+    {
+        if (blocks == null || blocks.isEmpty())
+        {
+            return;
+        }
+        List<String> sids = new ArrayList<>();
+        for (Map<String, Object> b : blocks)
+        {
+            if (b == null || !"link".equals(String.valueOf(b.get("type"))))
+            {
+                continue;
+            }
+            Object sid = b.get("sourceId");
+            String s = sid == null ? "" : String.valueOf(sid).trim();
+            if (!s.isEmpty() && !sids.contains(s))
+            {
+                sids.add(s);
+            }
+        }
+        if (sids.isEmpty())
+        {
+            return;
+        }
+        if (sids.size() > 200)
+        {
+            sids = new ArrayList<>(sids.subList(0, 200));
+        }
+        String source = row.get("source") == null ? "mrds" : String.valueOf(row.get("source"));
+        Map<String, Map<String, Object>> bySid = new LinkedHashMap<>();
+        for (Map<String, Object> brief : toolWebPostMapper.selectPostBriefBySourceIds(source, sids))
+        {
+            Object sid = brief.get("sourceId");
+            if (sid != null)
+            {
+                bySid.put(String.valueOf(sid), brief);
+            }
+        }
+        for (Map<String, Object> b : blocks)
+        {
+            if (b == null || !"link".equals(String.valueOf(b.get("type"))))
+            {
+                continue;
+            }
+            Map<String, Object> brief = bySid.get(String.valueOf(b.get("sourceId")));
+            if (brief == null)
+            {
+                b.put("postId", null);
+                continue;
+            }
+            b.put("postId", brief.get("id"));
+            b.put("title", brief.get("title"));
+            b.put("cover", WebPostRows.versionedCover(brief.get("cover")));
+            b.put("videoCount", brief.get("videoCount"));
+            b.put("imageCount", brief.get("imageCount"));
+        }
     }
 
     /** 正文块 JSON 字符串 → List（坏数据返回空列表，绝不让详情 500） */

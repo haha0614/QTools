@@ -331,7 +331,8 @@ for (const row of posts) {
     });
 
     const dir = path.join(WEBROOT, row.sid);
-    const local = [];
+    // 按 picked 下标存本地路径：正文 blocks 要按页面顺序引用 pN.jpg，失败/未下载的留空
+    const local = new Array(picked.length).fill('');
     if (picked.length) {
       if (!DRY && !SKIP_IMAGES) fs.mkdirSync(dir, { recursive: true });
       for (let n = 0; n < picked.length; n++) {
@@ -345,19 +346,19 @@ for (const row of posts) {
           const exists = fs.existsSync(dst) && fs.statSync(dst).size === buf.length;
           if (!DRY && !SKIP_IMAGES && !exists) fs.writeFileSync(dst, buf);
           // 跳过图片时不记录本地路径，免得详情页引用到不存在的文件
-          if (!SKIP_IMAGES && (DRY || exists || fs.existsSync(dst))) local.push('/web/' + row.sid + '/' + file);
+          if (!SKIP_IMAGES && (DRY || exists || fs.existsSync(dst))) local[n] = '/web/' + row.sid + '/' + file;
         } else {
           // 源站真实地址（加密图床）：下载、解密成浏览器能显示的图片再落本地。
           // SKIP_IMAGES 时只计 picked.length，绝不写 blob:/占位地址到 content。
           if (!SKIP_IMAGES) {
-            if (DRY) { local.push('/web/' + row.sid + '/' + file); continue; }
+            if (DRY) { local[n] = '/web/' + row.sid + '/' + file; continue; }
             try {
               const have = fs.existsSync(dst) && fs.statSync(dst).size > 2000 && sniffImage(fs.readFileSync(dst));
               if (!have) {
                 const r = await downloadCover(it.src, dst, { tries: 3, minBytes: 2000, referer: '' });
                 if (!r.written) { console.log('  img small', row.sid, n + 1, r.bytes); continue; }
               }
-              local.push('/web/' + row.sid + '/' + file);
+              local[n] = '/web/' + row.sid + '/' + file;
             } catch (e) {
               console.log('  img fail', row.sid, n + 1, String(e.message).slice(0, 80));
             }
@@ -365,6 +366,7 @@ for (const row of posts) {
         }
       }
     }
+    const localImgs = local.filter(Boolean);
 
     // 正文文字与分类：新入库的条目没有历史 blocks，文字必须在这里一并抓
     const meta = await p.evaluate((__NOISE_LINES__) => {
@@ -388,18 +390,49 @@ for (const row of posts) {
       const noiseSet = new Set(__NOISE_LINES__);
       const seen = new Set();
       const texts = [];
+      // 有序正文：文字 / 图片 / 合集链接按源站 DOM 顺序记下来，后面按这个顺序生成 blocks
+      // （以前只把文字排前面、图片拼到最后，图文交错的内容就全乱了，见 HANDOFF §65）
+      const items = [];
       let keywordLine = '';
       if (box) {
-        for (const el of box.querySelectorAll('p, h2, h3, blockquote')) {
+        const imgs = Array.from(document.querySelectorAll('.post-content img'));
+        const imgAt = new Map(imgs.map((el, i) => [el, i]));
+        const TEXT_SEL = 'p, h2, h3, h4, blockquote';
+        let stopped = false;
+        for (const el of box.querySelectorAll('p, h2, h3, h4, blockquote, a[href], img')) {
+          if (stopped || texts.length >= 200) break;
+          const tag = el.tagName;
+          if (tag === 'IMG') {
+            // 合集条目「点我查看详情帖」里的缩略图由链接卡片承担，不再重复当正文图集
+            if (el.closest('a[href*="/archives/"]')) continue;
+            const i = imgAt.get(el);
+            if (i != null) items.push({ k: 'img', i });
+            continue;
+          }
+          if (tag === 'A') {
+            const href = el.getAttribute('href') || '';
+            const m = /\/archives\/(\d+)\/?/.exec(href);
+            if (!m) continue;
+            const at = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            // 上一篇 / 下一篇 是导航，不算正文里的合集条目
+            if (/^(上一篇|下一篇|上一页|下一页)/.test(at)) continue;
+            items.push({ k: 'link', sid: m[1], href });
+            continue;
+          }
+          // 文字节点只取叶子：blockquote > p 这种父子都命中的只算里面的 p，避免重复
+          if (el.querySelector(TEXT_SEL)) continue;
+          if (el.closest('a[href]')) continue;
           const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
           if (!t || t.length < 10 || NOISE.test(t) || PROMO_LINK.test(t) || seen.has(t) || noiseSet.has(t)) continue;
           seen.add(t);
-          texts.push(t.slice(0, 2000));
+          const v = t.slice(0, 2000);
+          texts.push(v);
+          items.push({ k: 'text', text: v });
           // ★「关键词/关键字：#a #b …」是源站正文的结尾标记，其后挂的全是推荐位与推广文案。
           //   实测 1,263/1,315 条以它结尾、0 条出现两次，见到就停。
-          if (TAIL_MARK.test(t)) {
-            keywordLine = t;
-            break;
+          if (TAIL_MARK.test(v)) {
+            keywordLine = v;
+            stopped = true;
           }
         }
       }
@@ -434,7 +467,7 @@ for (const row of posts) {
           if (t && t.length <= 32) tagSet.add(t);
         }
       }
-      return { category, texts: texts.slice(0, 40), dateText, fullTime, tags: Array.from(tagSet).slice(0, 20) };
+      return { category, texts: texts.slice(0, 200), items, dateText, fullTime, tags: Array.from(tagSet).slice(0, 20) };
     }, Array.from(NOISE_LINES));
 
     // 播放地址在页面配置 JSON 里："video":{"url":"https://…m3u8?auth_key=…&v=3&time=0"}
@@ -466,7 +499,20 @@ for (const row of posts) {
     try { blocks = JSON.parse(old.replace(/''/g, "'")) || []; } catch (e) { blocks = []; }
     const oldTexts = blocks.filter((x) => x && x.type === 'text').map((x) => x.text);
     const texts = meta.texts.length ? meta.texts : oldTexts;
-    const next = texts.map((t) => ({ type: 'text', text: t })).concat(local.map((u) => ({ type: 'image', url: u })));
+    // 按源站 DOM 顺序拼 blocks：文字 / 图片 / 合集链接（link 的目标帖信息由后端详情接口补全）
+    let next;
+    if (Array.isArray(meta.items) && meta.items.length) {
+      next = [];
+      for (const it of meta.items) {
+        if (it.k === 'text') next.push({ type: 'text', text: it.text });
+        else if (it.k === 'img') { const u = local[it.i]; if (u) next.push({ type: 'image', url: u }); }
+        else if (it.k === 'link') next.push({ type: 'link', sourceId: it.sid, url: it.href });
+      }
+      // 有序抽取里一段文字都没有（极短帖/整页噪音）时把旧文字补上，别把正文丢了
+      if (!meta.texts.length && oldTexts.length) next = oldTexts.map((t) => ({ type: 'text', text: t })).concat(next);
+    } else {
+      next = texts.map((t) => ({ type: 'text', text: t })).concat(localImgs.map((u) => ({ type: 'image', url: u })));
+    }
     const json = JSON.stringify(next).replace(/\\/g, '\\\\').replace(/'/g, "''");
     const textJoin = texts.join('\n').slice(0, 60000);
 
@@ -484,7 +530,10 @@ for (const row of posts) {
       const orientationSql = dim && dim[0] > 0 && dim[1] > 0
         ? ", orientation=case when orientation is null then '" + (dim[0] >= dim[1] ? 'l' : 'p') + "' else orientation end"
         : '';
-      const imgCountForWrite = SKIP_IMAGES ? picked.length : local.length;
+      // 图片计数与 blocks 对齐：合集条目的缩略图由链接卡片承担，不算正文图集；
+      // 跳过图片时仍按正文图位数记录，详情页据此在用户点开时补抓
+      const imgSlots = Array.isArray(meta.items) ? meta.items.filter((x) => x.k === 'img').length : picked.length;
+      const imgCountForWrite = SKIP_IMAGES ? imgSlots : next.filter((x) => x.type === 'image').length;
       sql("update tool_web_post set content='" + json + "', image_count=" + imgCountForWrite
         + orientationSql
         + ", content_text='" + textJoin.replace(/\\/g, '\\\\').replace(/'/g, "''") + "'"
@@ -498,9 +547,10 @@ for (const row of posts) {
             + ", video_count=" + videoUrls.length + ", has_video=1" : '')
         + ' where id=' + row.id + ';');
     }
-    okCount++; imgTotal += local.length;
-    if (!local.length) noImg.push(row.sid + (row.video ? '(vid)' : ''));
-    console.log('  ok', row.sid, '| imgs', local.length, '| text', texts.length, '| cat', meta.category || '-', '| vid', videoUrls.length);
+    okCount++; imgTotal += localImgs.length;
+    if (!localImgs.length) noImg.push(row.sid + (row.video ? '(vid)' : ''));
+    const linkN = next.filter((x) => x && x.type === 'link').length;
+    console.log('  ok', row.sid, '| imgs', localImgs.length, '| text', texts.length, linkN ? '| links ' + linkN : '', '| cat', meta.category || '-', '| vid', videoUrls.length);
   } catch (e) { console.log('  fail', row.sid, String(e.message).slice(0, 100)); }
   if (pageHung) {
     pageHung = false;

@@ -488,30 +488,32 @@ const DETAIL_QUEUE_MAX = Number(process.env.DETAIL_QUEUE_MAX || 200);
 let detailQueue = [];
 let working = false;
 let lastWorkAt = 0;
+// 详情队列优先级：open(用户点开) > view(当前页预取) > backfill(图文顺序回填，见 feedOrderBackfill) > bg(后台补齐)
+const detailRank = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : p === 'backfill' ? 2 : 3);
 
 function enqueueDetail(ids, priority) {
-  const prio = priority === 'open' || priority === 'bg' ? priority : 'view';
+  const prio = priority === 'open' || priority === 'bg' || priority === 'backfill' ? priority : 'view';
   let added = 0;
   for (const id of ids) {
     const n = Number(id);
     if (!Number.isFinite(n) || n <= 0) continue;
     const existing = detailQueue.findIndex((q) => q.id === n);
     if (existing >= 0) {
-      // 已在队列里：只升级优先级（bg → view → open），不重复排队
+      // 已在队列里：只升级优先级（backfill/bg → view → open），不重复排队
       const cur = detailQueue[existing].priority;
-      const wanted = prio;
-      const rankOf = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : 2);
-      if (rankOf(wanted) < rankOf(cur)) detailQueue[existing].priority = wanted;
+      if (detailRank(prio) < detailRank(cur)) detailQueue[existing].priority = prio;
       continue;
     }
-    detailQueue.push({ id: n, priority, at: Date.now() });
+    detailQueue.push({ id: n, priority: prio, at: Date.now() });
     added += 1;
   }
-  // P1 只保留最新的最近 200 条，避免快速翻页把队列塞满历史页
+  // 只保留最新的最近 200 条预取，避免快速翻页把队列塞满历史页；回填窗口很小，不参与淘汰
   if (detailQueue.length > DETAIL_QUEUE_MAX) {
     const openOnes = detailQueue.filter((q) => q.priority === 'open');
-    const views = detailQueue.filter((q) => q.priority !== 'open').slice(-(DETAIL_QUEUE_MAX - openOnes.length));
-    detailQueue = openOnes.concat(views);
+    const backfills = detailQueue.filter((q) => q.priority === 'backfill');
+    const others = detailQueue.filter((q) => q.priority !== 'open' && q.priority !== 'backfill');
+    const room = Math.max(0, DETAIL_QUEUE_MAX - openOnes.length - backfills.length);
+    detailQueue = openOnes.concat(backfills, others.slice(-room));
   }
   // 必须下一轮再跑：pumpDetail 里的取数会阻塞事件循环十几秒，
   // 同步调用会把"已入队"的响应也堵住，客户端直接超时。
@@ -528,9 +530,7 @@ async function pumpDetail() {
     while (detailQueue.length) {
       const gap = DETAIL_MIN_GAP_MS - (Date.now() - lastWorkAt);
       if (gap > 0) await new Promise((r) => setTimeout(r, gap));
-      // 优先级：open(用户点开) > view(当前页预取) > bg(后台补齐)
-      const rankOf = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : 2);
-      detailQueue.sort((a, b) => (rankOf(a.priority) - rankOf(b.priority)) || (a.at - b.at));
+      detailQueue.sort((a, b) => (detailRank(a.priority) - detailRank(b.priority)) || (a.at - b.at));
       const job = detailQueue.shift();
       lastWorkAt = Date.now();
       const j0 = Date.now();
@@ -557,6 +557,10 @@ async function pumpDetail() {
       telemetry.detail.current = null;
       telemetry.detail.last = rec;
       pushRecent(telemetry.detail.recent, rec);
+      // 图文顺序回填：这一条结束后更新 refetch-order.json（成功出列，失败最多重试 REFETCH_ORDER_TRIES 次）
+      if (job.priority === 'backfill') {
+        try { onOrderJobDone(job.id, rec.ok); } catch (e) { console.log('order state error', errText(e)); }
+      }
     }
   } finally {
     working = false;
@@ -1042,7 +1046,133 @@ async function dbStats() {
   }
 }
 
-const DETAIL_RANK = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : 2);
+const DETAIL_RANK = detailRank;
+
+// ---- 一次性图文顺序回填（2026-12-27）----
+// 旧抓取把「全部文字 + 全部图片」分成两段、合集帖丢掉链接；重抓才能按源站 DOM 顺序重建 blocks。
+// 清单和进度落在 data/refetch-order.json（scripts/refetch-order.mjs init 生成），sidecar 重启后接着跑。
+// 回填只填空：排空有待抓的空洞 / refresh / 重签 / 点开 / 翻页 都优先，队列空了才轮到它。
+const REFETCH_ORDER_FILE = process.env.REFETCH_ORDER_FILE || path.resolve(HERE, '../../../data/refetch-order.json');
+const REFETCH_ORDER_WINDOW = Math.max(1, Number(process.env.REFETCH_ORDER_WINDOW || 4));
+const REFETCH_ORDER_TRIES = Math.max(1, Number(process.env.REFETCH_ORDER_TRIES || 2));
+const REFETCH_ORDER_POLL_MS = Math.max(3000, Number(process.env.REFETCH_ORDER_POLL_MS || 10000));
+const REFETCH_ORDER_ON = process.env.REFETCH_ORDER !== '0';
+let orderState = null;
+let orderSavedAt = 0;
+
+function loadOrderState() {
+  if (orderState) return orderState;
+  try {
+    const raw = JSON.parse(fs.readFileSync(REFETCH_ORDER_FILE, 'utf8'));
+    if (raw && Array.isArray(raw.ids)) {
+      orderState = {
+        ids: raw.ids.map(Number).filter((n) => n > 0),
+        total: Number(raw.total) || 0,
+        done: Number(raw.done) || 0,
+        failed: Array.isArray(raw.failed) ? raw.failed : [],
+        tries: raw.tries && typeof raw.tries === 'object' ? raw.tries : {},
+        createdAt: Number(raw.createdAt) || Date.now(),
+        updatedAt: Number(raw.updatedAt) || 0,
+        finishedAt: Number(raw.finishedAt) || 0,
+      };
+    }
+  } catch (e) { orderState = null; }
+  return orderState;
+}
+
+function saveOrderState(force) {
+  const st = orderState;
+  if (!st) return;
+  const now = Date.now();
+  if (!force && now - orderSavedAt < 3000) return;
+  orderSavedAt = now;
+  st.updatedAt = now;
+  try {
+    fs.mkdirSync(path.dirname(REFETCH_ORDER_FILE), { recursive: true });
+    const tmp = REFETCH_ORDER_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(st));
+    fs.renameSync(tmp, REFETCH_ORDER_FILE);
+  } catch (e) {
+    console.log(new Date().toISOString(), 'order state save failed', errText(e));
+  }
+}
+
+function onOrderJobDone(id, ok) {
+  const st = loadOrderState();
+  if (!st) return;
+  const n = Number(id);
+  if (!st.ids.includes(n)) return;
+  if (ok) {
+    st.ids = st.ids.filter((x) => x !== n);
+    st.done += 1;
+    delete st.tries[n];
+  } else {
+    const tries = (Number(st.tries[n]) || 0) + 1;
+    st.tries[n] = tries;
+    if (tries >= REFETCH_ORDER_TRIES) {
+      st.ids = st.ids.filter((x) => x !== n);
+      st.failed.push({ id: n, tries, at: Date.now() });
+      delete st.tries[n];
+    }
+  }
+  if (!st.ids.length && !st.finishedAt) {
+    st.finishedAt = Date.now();
+    console.log(new Date().toISOString(), 'order backfill finished | done', st.done, '| failed', st.failed.length);
+  }
+  saveOrderState(true);
+}
+
+// 排空（补正文/标签/发布时间）优先于图文顺序回填：库里只要还有排空能挑到的行，回填就不往队列里喂，
+// 否则 detailQueue 一直被回填占着，drainOnce 的 "detailQueue.length 就让路" 会让排空一直空转。
+let drainWorkCache = { at: 0, has: true };
+async function drainHasWork() {
+  if (!DRAIN_ENABLED) return false;
+  if (Date.now() - drainWorkCache.at < 60000) return drainWorkCache.has;
+  const dead = readDead();
+  const skip = dead.size ? ' and id not in (' + [...dead].join(',') + ')' : '';
+  let has = true;
+  try {
+    const out = await sqlAsync('select id from tool_web_post where (published_full is null or content_text is null or tags is null)' + skip + ' order by id limit 1', { maxBuffer: 1 << 20 });
+    has = String(out || '').trim().length > 0;
+  } catch (e) { has = true; }
+  drainWorkCache = { at: Date.now(), has };
+  return has;
+}
+
+async function feedOrderBackfill() {
+  const st = loadOrderState();
+  if (!st || !st.ids.length || !REFETCH_ORDER_ON) return;
+  if (refreshing || telemetry.drain.running || pendingResigns > 0) return;
+  if (await drainHasWork()) return;
+  const queued = new Set(detailQueue.filter((q) => q.priority === 'backfill').map((q) => q.id));
+  const curId = telemetry.detail.current && telemetry.detail.current.priority === 'backfill' ? telemetry.detail.current.id : 0;
+  const room = REFETCH_ORDER_WINDOW - queued.size - (curId ? 1 : 0);
+  if (room <= 0) return;
+  const pick = [];
+  for (const id of st.ids) {
+    if (pick.length >= room) break;
+    if (id === curId || queued.has(id)) continue;
+    pick.push(id);
+  }
+  if (!pick.length) return;
+  enqueueDetail(pick, 'backfill');
+  console.log(new Date().toISOString(), 'order backfill enqueue', pick.length, '| first', pick[0], '| last', pick[pick.length - 1], '| done', st.done + '/' + st.total, '| remaining', st.ids.length);
+}
+
+function orderBackfillLoop() {
+  feedOrderBackfill().catch((e) => console.log('order backfill error', errText(e)));
+  setTimeout(orderBackfillLoop, REFETCH_ORDER_POLL_MS).unref?.();
+}
+if (REFETCH_ORDER_ON && loadOrderState() && orderState.ids.length) {
+  setTimeout(orderBackfillLoop, 15000);
+  console.log('order backfill on | remaining', orderState.ids.length, '| total', orderState.total, '| window', REFETCH_ORDER_WINDOW);
+}
+
+function orderSummary() {
+  const st = loadOrderState();
+  if (!st) return null;
+  return { enabled: REFETCH_ORDER_ON, total: st.total, done: st.done, remaining: st.ids.length, failed: st.failed.length, updatedAt: st.updatedAt || 0, finishedAt: st.finishedAt || 0 };
+}
 
 /** 队列里帖子的标题与封面（title 以 base64 传输，避免内容里的换行/制表符打乱 TSV 分列）。失败不影响队列状态。 */
 async function postMetaByIds(ids) {
@@ -1147,8 +1277,10 @@ async function buildStatus() {
         counts: {
           open: detailQueue.filter((q) => q.priority === 'open').length,
           view: detailQueue.filter((q) => q.priority === 'view').length,
+          backfill: detailQueue.filter((q) => q.priority === 'backfill').length,
           bg: detailQueue.filter((q) => q.priority === 'bg').length,
         },
+        backfill: orderSummary(),
         maxQueue: DETAIL_QUEUE_MAX,
         items: detailItems.map(withPost),
         done: telemetry.detail.done,
@@ -1224,7 +1356,9 @@ const server = http.createServer((req, res) => {
       const ids = Array.isArray(payload.ids) ? payload.ids : [];
       let added = 0;
       try {
-        added = enqueueDetail(ids, payload.priority === 'open' ? 'open' : 'view');
+        const wantPrio = String(payload.priority || '');
+        const prio = wantPrio === 'open' || wantPrio === 'bg' || wantPrio === 'backfill' ? wantPrio : 'view';
+        added = enqueueDetail(ids, prio);
       } catch (e) {
         console.log(new Date().toISOString(), 'enqueue error', String((e && e.stack) || e).slice(0, 400));
       }
