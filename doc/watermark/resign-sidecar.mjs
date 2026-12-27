@@ -10,7 +10,7 @@ import { fetchText } from './lib/collect.mjs';
 // 只记录最近若干条与当前任务，不落库、不改变任何队列行为。
 const telemetry = {
   detail: { current: null, last: null, recent: [], done: 0, failed: 0 },
-  drain: { running: false, current: null, last: null, batches: 0, okTotal: 0 },
+  drain: { running: false, current: null, last: null, recent: [], batches: 0, okTotal: 0 },
   download: { current: null, last: null, recent: [] },
   resign: { inflight: [], last: null, recent: [] },
   refresh: { running: false, lastStartAt: 0, lastEndAt: 0, lastOk: null, lastMessage: '', durationMs: 0, lastQuick: null },
@@ -697,7 +697,12 @@ async function drainOnce() {
     telemetry.drain.current = null;
     telemetry.drain.batches += 1;
     if (Number(patch.ok) > 0) telemetry.drain.okTotal += Number(patch.ok);
-    telemetry.drain.last = { at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), cursor: drainCursor, wrapped, ...patch };
+    const rec = {
+      at: Date.now(), secs: Math.round((Date.now() - t0) / 1000), cursor: drainCursor, wrapped,
+      firstId: ids[0], lastId: ids[ids.length - 1], count: ids.length, ...patch,
+    };
+    telemetry.drain.last = rec;
+    pushRecent(telemetry.drain.recent, rec);
   };
   try {
     out = await runNodeScript('./refetch-images.mjs', {
@@ -1160,6 +1165,7 @@ async function buildStatus() {
           running: telemetry.drain.running,
           current: withElapsed(telemetry.drain.current),
           last: telemetry.drain.last,
+          recent: telemetry.drain.recent,
           batches: telemetry.drain.batches,
           okTotal: telemetry.drain.okTotal,
         },
