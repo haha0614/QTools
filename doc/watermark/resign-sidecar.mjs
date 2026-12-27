@@ -25,6 +25,11 @@ function pushRecent(list, item, max = 12) {
 function errText(e, max = 160) {
   return String((e && e.message) || e || '').slice(0, max);
 }
+/** 从归档页 URL 里取源站帖子编号（/archives/<source_id>/），用来给重签记录反查标题与封面。 */
+function sidFromUrl(url) {
+  const m = /\/archives\/(\d+)/.exec(String(url || ''));
+  return m ? m[1] : '';
+}
 
 // 重签 sidecar：源站详情页的播放器配置 JSON 直接写在 HTML 里，普通 HTTP 请求
 // 经 collect.fetchText 解掉 403 PoW 挑战即可拿到（典型 0.3~1.5s）；
@@ -1034,6 +1039,47 @@ async function dbStats() {
 
 const DETAIL_RANK = (p) => (p === 'open' ? 0 : p === 'view' ? 1 : 2);
 
+/** 队列里帖子的标题与封面（title 以 base64 传输，避免内容里的换行/制表符打乱 TSV 分列）。失败不影响队列状态。 */
+async function postMetaByIds(ids) {
+  const uniq = [...new Set(ids.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))];
+  const map = new Map();
+  if (!uniq.length) return map;
+  try {
+    const out = String(await sqlAsync(
+      "select id, replace(to_base64(ifnull(title,'')), '\\n', ''), ifnull(cover,'') from tool_web_post where id in (" + uniq.join(',') + ');',
+      { maxBuffer: 1 << 22 }
+    ) || '');
+    for (const line of out.split('\n')) {
+      const c = line.replace(/\r$/, '').split('\t');
+      if (c.length < 3) continue;
+      let title = '';
+      try { title = Buffer.from(String(c[1]).replace(/[^A-Za-z0-9+/=]/g, ''), 'base64').toString('utf8'); } catch (e) { title = ''; }
+      map.set(Number(c[0]), { id: Number(c[0]), title: title.slice(0, 200), cover: c[2] || '' });
+    }
+  } catch (e) { /* 元数据失败不影响队列状态 */ }
+  return map;
+}
+
+async function postMetaBySourceIds(sids) {
+  const uniq = [...new Set(sids.map((s) => String(s || '').trim()).filter((s) => /^\d+$/.test(s)))];
+  const map = new Map();
+  if (!uniq.length) return map;
+  try {
+    const out = String(await sqlAsync(
+      "select source_id, id, replace(to_base64(ifnull(title,'')), '\\n', ''), ifnull(cover,'') from tool_web_post where source_id in (" + uniq.map((s) => "'" + s + "'").join(',') + ');',
+      { maxBuffer: 1 << 22 }
+    ) || '');
+    for (const line of out.split('\n')) {
+      const c = line.replace(/\r$/, '').split('\t');
+      if (c.length < 4) continue;
+      let title = '';
+      try { title = Buffer.from(String(c[2]).replace(/[^A-Za-z0-9+/=]/g, ''), 'base64').toString('utf8'); } catch (e) { title = ''; }
+      map.set(String(c[0]), { id: Number(c[1]), title: title.slice(0, 200), cover: c[3] || '' });
+    }
+  } catch (e) { /* 同上 */ }
+  return map;
+}
+
 /** 组装 /status：旧的扁平字段全部保留（兼容旧调用），新增 queues / tasks / db 三块给管理端展示。 */
 async function buildStatus() {
   const now = Date.now();
@@ -1046,6 +1092,21 @@ async function buildStatus() {
   });
   const withElapsed = (o) => (o ? { ...o, elapsedMs: Math.max(0, now - o.startedAt) } : null);
   const db = await dbStats();
+  // 给队列里的帖子补标题与封面（正文/下载/重签按帖子 id 或 source_id 批量查一次）
+  const postIds = [];
+  const sids = [];
+  const collectId = (o) => { if (o && o.id !== null && o.id !== undefined && o.id !== '') postIds.push(o.id); };
+  [...detailItems, telemetry.detail.current, telemetry.detail.last, ...telemetry.detail.recent].forEach(collectId);
+  [...dlItems, telemetry.download.current, telemetry.download.last, ...telemetry.download.recent].forEach(collectId);
+  [...telemetry.resign.inflight, telemetry.resign.last, ...telemetry.resign.recent].forEach((o) => { collectId(o); if (o && !o.id && o.sid) sids.push(o.sid); });
+  const [metaById, metaBySid] = await Promise.all([postMetaByIds(postIds), postMetaBySourceIds(sids)]);
+  const withPost = (o) => {
+    if (!o) return o;
+    let m = null;
+    if (o.id !== null && o.id !== undefined && o.id !== '') m = metaById.get(Number(o.id)) || null;
+    if (!m && o.sid) m = metaBySid.get(String(o.sid)) || null;
+    return { ...o, id: o.id || (m && m.id) || o.id || null, title: m ? m.title : '', cover: m ? m.cover : '' };
+  };
   return {
     ok: true,
     service: 'resign-sidecar',
@@ -1067,16 +1128,16 @@ async function buildStatus() {
     queues: {
       resign: {
         pending: pendingResigns,
-        inflight: telemetry.resign.inflight.map((x) => ({ ...x, waitMs: Math.max(0, now - x.at) })),
+        inflight: telemetry.resign.inflight.map((x) => withPost({ ...x, waitMs: Math.max(0, now - x.at) })),
         cacheSize: resignCache.size,
         cacheMax: RESIGN_CACHE_MAX,
-        last: telemetry.resign.last,
-        recent: telemetry.resign.recent,
+        last: withPost(telemetry.resign.last),
+        recent: telemetry.resign.recent.map(withPost),
       },
       detail: {
         pending: detailQueue.length,
         working,
-        current: withElapsed(telemetry.detail.current),
+        current: withPost(withElapsed(telemetry.detail.current)),
         oldestWaitMs: detailItems.length ? detailItems[0].waitMs : 0,
         counts: {
           open: detailQueue.filter((q) => q.priority === 'open').length,
@@ -1084,11 +1145,11 @@ async function buildStatus() {
           bg: detailQueue.filter((q) => q.priority === 'bg').length,
         },
         maxQueue: DETAIL_QUEUE_MAX,
-        items: detailItems,
+        items: detailItems.map(withPost),
         done: telemetry.detail.done,
         failed: telemetry.detail.failed,
-        last: telemetry.detail.last,
-        recent: telemetry.detail.recent,
+        last: withPost(telemetry.detail.last),
+        recent: telemetry.detail.recent.map(withPost),
         drain: {
           enabled: DRAIN_ENABLED,
           batch: DRAIN_BATCH,
@@ -1106,10 +1167,10 @@ async function buildStatus() {
       download: {
         pending: dlQueue.length,
         working: dlWorking,
-        current: withElapsed(telemetry.download.current),
-        items: dlItems,
-        last: telemetry.download.last,
-        recent: telemetry.download.recent,
+        current: withPost(withElapsed(telemetry.download.current)),
+        items: dlItems.map(withPost),
+        last: withPost(telemetry.download.last),
+        recent: telemetry.download.recent.map(withPost),
       },
     },
     tasks: {
@@ -1185,10 +1246,10 @@ const server = http.createServer((req, res) => {
     // 纯 HTTP 快路径可并发，不再全局串行排队；缓存与 single-flight 仍在 resign() 内，
     // 只有需要浏览器回退的任务会在 browserQueue 里串行。
     pendingResigns += 1;
-    const entry = { at: Date.now(), urlTail: String(payload.url).slice(-24), id: payload.id || null };
+    const entry = { at: Date.now(), urlTail: String(payload.url).slice(-24), id: payload.id || null, sid: sidFromUrl(payload.url) };
     telemetry.resign.inflight.push(entry);
     const t0 = Date.now();
-    const finishResign = (rec) => { telemetry.resign.last = rec; pushRecent(telemetry.resign.recent, rec); };
+    const finishResign = (rec) => { const r = { ...rec, sid: entry.sid || '' }; telemetry.resign.last = r; pushRecent(telemetry.resign.recent, r); };
     (async () => {
       let cacheBefore = false;
       try {
