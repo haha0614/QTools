@@ -500,13 +500,14 @@ async function bgTick() {
   // 于是后台队列几乎永远进不来（实测 11.5 小时只完成 6 条）。排队本身不耗资源，
   // 真正的串行在 pumpDetail 里，所以这里不再拦。
   if (detailQueue.filter((q) => q.priority === 'bg').length >= BG_QUEUE_LIMIT) return;
+  const dead = readDead();
+  const deadSkip = dead.size ? ' and id not in (' + [...dead].join(',') + ')' : '';
   const ids = await queryIds(
     // tags is null：详情抓过但标签没抽过的老数据也要补一遍（标签是筛选/黑名单的依据）
     // content_text 的空串是「抓过、但这帖本来就没有正文」的完成标记，不再当缺失去重抓（否则永远排在队首）
-    "select id from tool_web_post where published_full is null or content_text is null or tags is null "
-    + 'order by cast(source_id as unsigned) desc limit ' + (BG_BATCH + bgTried.size));
-  const dead = readDead();
-  const pick = ids.filter((id) => !bgTried.has(id) && !dead.has(id)).slice(0, BG_BATCH);
+    "select id from tool_web_post where (published_full is null or content_text is null or tags is null)"
+    + deadSkip + ' order by cast(source_id as unsigned) desc limit ' + (BG_BATCH + bgTried.size));
+  const pick = ids.filter((id) => !bgTried.has(id)).slice(0, BG_BATCH);
   if (!pick.length) return;
   for (const id of pick) bgTried.add(id);
   enqueueDetail(pick, 'bg');
@@ -551,7 +552,9 @@ const SOURCE_DONE_MARK = new URL('../../../data/refresh-source-done', import.met
 // 表里有 published_at 脏值（'5-25'），ALTER TABLE 会整表重建、当场 ERROR 1411。
 const DEAD_FILE = new URL('../../../data/detail-dead.json', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const readDead = () => {
-  try { return new Set(JSON.parse(fs.readFileSync(DEAD_FILE, 'utf8'))); } catch (e) { return new Set(); }
+  // detail-dead.json 里是字符串 id，queryIds() 返回的是 Number —— 不统一成数字，
+  // dead.has(id) 永远 false，排空会反复挑头一批死链直到超时（cursor 卡 0）。
+  try { return new Set(JSON.parse(fs.readFileSync(DEAD_FILE, 'utf8')).map(Number).filter((n) => n > 0)); } catch (e) { return new Set(); }
 };
 let drainCursor = 0;      // 已排到哪个 id（重启归零，那一轮会重看一遍抓不动的行）
 let drainUntil = 0;
@@ -559,9 +562,14 @@ let drainStrikes = 0;
 
 // 选行条件与 bgTick 一致（正文 / 真实发布时间 / 标签 任一缺失都要补）：
 // 排空接管后 bgTick 不再跑，所以这里必须覆盖它原来管的三种空洞。
-const pickDrainIds = (after) => queryIds(
-  "select id from tool_web_post where (published_full is null or content_text is null or tags is null) and id > " + Number(after)
-  + ' order by id limit ' + DRAIN_BATCH);
+// 死链在 SQL 里排除：不能取出 batch 再用 JS 滤 —— 队头若连续 24 条都是死链，
+// 过滤后剩 0 条，调用方会误判「本轮没活可干」而原地空转。
+const pickDrainIds = (after, dead) => {
+  const skip = dead && dead.size ? ' and id not in (' + [...dead].join(',') + ')' : '';
+  return queryIds(
+    "select id from tool_web_post where (published_full is null or content_text is null or tags is null) and id > " + Number(after) + skip
+    + ' order by id limit ' + DRAIN_BATCH);
+};
 
 async function drainOnce() {
   if (Date.now() < drainUntil) return;
@@ -575,7 +583,7 @@ async function drainOnce() {
     if (Date.now() - doneAt > 15 * 60 * 1000) return;   // 标记是上一轮留下的 → 源站面还在跑
   }
   const dead = readDead();
-  let ids = (await pickDrainIds(drainCursor)).filter((id) => !dead.has(id));
+  let ids = await pickDrainIds(drainCursor, dead);
   let wrapped = false;
   if (!ids.length) {
     if (drainCursor === 0) {
@@ -586,7 +594,7 @@ async function drainOnce() {
     // 一轮走完：回到开头，这一轮只为把新出现的空洞补上
     drainCursor = 0;
     wrapped = true;
-    ids = (await pickDrainIds(0)).filter((id) => !dead.has(id));
+    ids = await pickDrainIds(0, dead);
     if (!ids.length) {
       console.log(new Date().toISOString(), 'drain idle（正文已补全）');
       drainUntil = Date.now() + 10 * 60 * 1000;

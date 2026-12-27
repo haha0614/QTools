@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 import { rows, sql } from '../lib/db.mjs';
-import { downloadCover, sniffImage } from './lib/collect.mjs';
+import { downloadCover, sniffImage, decodeEntities } from './lib/collect.mjs';
 
 const C = ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find((p) => { try { return fs.existsSync(p); } catch { return false; } });
 const WEBROOT = process.env.QTOOLS_WEBROOT || path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../../data/media/web');
@@ -78,6 +78,34 @@ async function dedupeVideoUrls(list) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(u);
+  }
+  return out;
+}
+
+/** 从页面 HTML（raw 源码，或 DOM 序列化再解过 HTML 实体的）抽 m3u8 播放地址 */
+function scanVideoUrls(src) {
+  const out = [];
+  const q = String.fromCharCode(34);
+  let from = 0;
+  while (true) {
+    const k = src.indexOf('m3u8', from);
+    if (k < 0) break;
+    from = k + 4;
+    // 同一段视频在页面里会出现两次：video(H.264) 和 video_h265(H.265)。
+    // 后者只是另一种编码，不是"第二个视频"，必须排除，否则前端会多出一个一样的播放器。
+    const pH264 = src.lastIndexOf(q + 'video' + q + ':', k);
+    const pH265 = src.lastIndexOf(q + 'video_h265' + q + ':', k);
+    if (pH265 > pH264) continue;
+    const startKey = src.lastIndexOf(q + 'url' + q + ':', k);
+    if (startKey < 0) continue;
+    let j = startKey + 7;
+    let url = '';
+    while (j < src.length && src.charCodeAt(j) !== 34) {
+      const c = src.charCodeAt(j);
+      if (c === 92 && j + 1 < src.length) { j++; url += src[j]; } else { url += src[j]; }
+      j++;
+    }
+    if (url.indexOf('m3u8') >= 0 && !out.includes(url)) out.push(url);
   }
   return out;
 }
@@ -412,30 +440,17 @@ for (const row of posts) {
     // 播放地址在页面配置 JSON 里："video":{"url":"https://…m3u8?auth_key=…&v=3&time=0"}
     // 斜杠被转义成 \/，直接搜 https:// 会漏，必须按 charCode 走
     // 一个帖子可能有多个播放器（多视频）：把所有 "url":"…m3u8…" 都抽出来，按出现顺序去重
-    const videoUrls = [];
-    {
-      const src = raw || '';
-      const q = String.fromCharCode(34);
-      let from = 0;
-      while (true) {
-        const k = src.indexOf('m3u8', from);
-        if (k < 0) break;
-        from = k + 4;
-        // 同一段视频在页面里会出现两次：video(H.264) 和 video_h265(H.265)。
-        // 后者只是另一种编码，不是"第二个视频"，必须排除，否则前端会多出一个一样的播放器。
-        const pH264 = src.lastIndexOf(q + 'video' + q + ':', k);
-        const pH265 = src.lastIndexOf(q + 'video_h265' + q + ':', k);
-        if (pH265 > pH264) continue;
-        const startKey = src.lastIndexOf(q + 'url' + q + ':', k);
-        if (startKey < 0) continue;
-        let j = startKey + 7;
-        let out = '';
-        while (j < src.length && src.charCodeAt(j) !== 34) {
-          const c = src.charCodeAt(j);
-          if (c === 92 && j + 1 < src.length) { j++; out += src[j]; } else { out += src[j]; }
-          j++;
-        }
-        if (out.indexOf('m3u8') >= 0 && !videoUrls.includes(out)) videoUrls.push(out);
+    const videoUrls = scanVideoUrls(raw || '');
+    if (!videoUrls.length) {
+      // 源站有时先返 403 挑战页再 JS 跳转到真页：此时 goto 拿到的 resp.text() 会抛
+      // "No resource with given identifier found"（raw 空串），但最终页 DOM 里已有播放配置
+      // （序列化成 HTML 后是 &quot; 实体）。解实体后再扫一遍；跳转可能稍晚，空结果等 500ms 重试一次。
+      for (let i = 0; i < 2 && !videoUrls.length; i++) {
+        if (i) await p.waitForTimeout(500);
+        try {
+          const dom = await p.content();
+          for (const u of scanVideoUrls(decodeEntities(dom || ''))) { if (!videoUrls.includes(u)) videoUrls.push(u); }
+        } catch (e) { /* DOM 取不到就按 raw 的结果走 */ }
       }
     }
     // 同一段视频常有两种地址：直连 videos5/<hash>.m3u8 和 m3m/... 的包装地址，

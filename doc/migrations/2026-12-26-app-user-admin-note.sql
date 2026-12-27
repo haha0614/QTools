@@ -6,6 +6,8 @@
 --         QTools-M/src/views/app/user/index.vue（编辑弹窗/详情使用 adminNote，审核备注仍显示 reviewNote）。
 -- 幂等：列已存在则跳过。
 
+use qtools;
+
 set @col_exists := (
   select count(*) from information_schema.COLUMNS
   where TABLE_SCHEMA = database() and TABLE_NAME = 'app_user' and COLUMN_NAME = 'admin_note'
