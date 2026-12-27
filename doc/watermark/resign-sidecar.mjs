@@ -219,16 +219,43 @@ async function resignWithBrowser(url) {
   const b = await getBrowser();
   const ctx = await getResignContext(b);
   const p = await ctx.newPage();
+  // 播放器配置在服务端渲染的 HTML 里；挑战页写 cookie 后会自己 reload，
+  // 页面的 DOM 跑完脚本后配置可能已被改写，所以同时从文档响应体里取原文。
+  let sniffed = [];
+  p.on('response', (r) => {
+    if (r.request().resourceType() !== 'document') return;
+    r.text().then((text) => {
+      const u = pickAllM3u8(text);
+      if (u.length) sniffed = u;
+    }).catch(() => {});
+  });
   try {
     const resp = await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    const raw = (resp && (await resp.text())) || '';
-    // 快路径：原始 HTML 里就有播放器配置时，不再序列化整页 DOM
-    // （p.content() 在这类页面上要 1~3 秒，是"慢"的主要来源之一）
+    // 取响应体只是快路径：跨文档导航/响应体已被丢弃时 resp.text() 会抛
+    // Protocol error (Network.getResponseBody)，不能让它把整次重签打成 502。
+    let raw = '';
+    try { raw = (resp && (await resp.text())) || ''; } catch (e) { raw = ''; }
     let urls = pickAllM3u8(raw);
-    if (!urls.length) {
-      // 有些播放器配置是 JS 注入的，只取 HTML 会漏段（历史上只拿到 1 条导致两段都播第 1 段）
-      const dom = await p.content();
-      urls = pickAllM3u8(raw + '\n' + dom);
+    // 403 挑战页（<title>Loading</title> + PoW 脚本）里没有播放器配置，脚本写 cookie 后自己 reload；
+    // 等 reload 完成再读 DOM。真实页面的内联脚本里也有 `var c=`，挑战只能按特征串识别；
+    // 页面已稳定（连续 3 次 DOM 不变）仍无 m3u8 才收手，避免加载中的页面被误判。
+    let prevDom = '';
+    let stable = 0;
+    for (let i = 0; i < 20 && !urls.length; i++) {
+      if (sniffed.length) { urls = sniffed; break; }
+      const dom = await p.content().catch(() => '');
+      if (dom) {
+        urls = pickAllM3u8(dom);
+        if (urls.length) break;
+        const challenge = /var c="[0-9a-f]+"/.test(dom);
+        if (!challenge && dom === prevDom) {
+          if (++stable >= 3) break;
+        } else {
+          stable = 0;
+        }
+        prevDom = dom;
+      }
+      await p.waitForTimeout(500);
     }
     return urls;
   } finally {

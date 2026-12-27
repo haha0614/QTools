@@ -5,6 +5,10 @@ import com.alibaba.fastjson2.JSONObject;
 import com.qtools.tool.mapper.ToolWebPostMapper;
 import java.io.IOException;
 import java.io.ByteArrayInputStream;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -88,6 +93,12 @@ public class WebResignService
 
     private static final String SIDECAR = System.getProperty("qtools.resign.url", "http://127.0.0.1:8765");
 
+    /** 重签纯 HTTP 的出口代理：系统属性优先（"direct" 强制直连），其次 HTTPS_PROXY/HTTP_PROXY，再其次 Windows 系统代理。
+     *  源站在部分网络下直连是黑洞（连接超时），只有经本机代理才能拿到 403 挑战页并解 PoW；本机回环（sidecar 兜底）永远直连。 */
+    private static final String PROXY_PROPERTY = System.getProperty("qtools.resign.proxy", "");
+
+    private static final long PROXY_CACHE_TTL_MS = 5 * 60 * 1000L;
+
     private static final int LOCK_STRIPES = 64;
 
     private final ToolWebPostMapper postMapper;
@@ -97,6 +108,7 @@ public class WebResignService
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(6))
             .followRedirects(HttpClient.Redirect.NORMAL)
+            .proxy(new ResignProxySelector())
             .build();
 
     private final Map<String, CachedUrls> cache = new ConcurrentHashMap<>();
@@ -711,6 +723,210 @@ public class WebResignService
             }
         }
         return "";
+    }
+
+    private static volatile InetSocketAddress cachedProxy;
+
+    private static volatile boolean cachedProxyResolved;
+
+    private static volatile long cachedProxyAt;
+
+    private static InetSocketAddress currentProxy()
+    {
+        long now = System.currentTimeMillis();
+        if (cachedProxyResolved && now - cachedProxyAt < PROXY_CACHE_TTL_MS)
+        {
+            return cachedProxy;
+        }
+        synchronized (WebResignService.class)
+        {
+            if (cachedProxyResolved && System.currentTimeMillis() - cachedProxyAt < PROXY_CACHE_TTL_MS)
+            {
+                return cachedProxy;
+            }
+            InetSocketAddress addr = null;
+            try
+            {
+                String spec = PROXY_PROPERTY.trim();
+                if (spec.isEmpty())
+                {
+                    spec = firstNonEmpty(System.getenv("HTTPS_PROXY"), System.getenv("https_proxy"),
+                            System.getenv("HTTP_PROXY"), System.getenv("http_proxy"));
+                }
+                if (spec.isEmpty())
+                {
+                    spec = windowsSystemProxy();
+                }
+                addr = parseProxyAddress(spec);
+            }
+            catch (Exception e)
+            {
+                log.debug("解析重签出口代理失败 err={}", e.toString());
+            }
+            cachedProxy = addr;
+            cachedProxyResolved = true;
+            cachedProxyAt = System.currentTimeMillis();
+            return addr;
+        }
+    }
+
+    private static String firstNonEmpty(String... values)
+    {
+        for (String v : values)
+        {
+            if (v != null && !v.trim().isEmpty())
+            {
+                return v.trim();
+            }
+        }
+        return "";
+    }
+
+    /** 读 Windows「Internet 选项」里的系统代理（HKCU Internet Settings）；没启用或非 Windows 返回空。 */
+    private static String windowsSystemProxy()
+    {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win"))
+        {
+            return "";
+        }
+        Process p = null;
+        try
+        {
+            p = new ProcessBuilder("reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+                    .redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            if (!p.waitFor(3, TimeUnit.SECONDS))
+            {
+                p.destroyForcibly();
+                return "";
+            }
+            Matcher en = Pattern.compile("ProxyEnable\\s+REG_DWORD\\s+(0x[0-9a-fA-F]+)").matcher(out);
+            if (!en.find() || Integer.parseInt(en.group(1).substring(2), 16) == 0)
+            {
+                return "";
+            }
+            Matcher sv = Pattern.compile("ProxyServer\\s+REG_SZ\\s+(\\S+)").matcher(out);
+            if (!sv.find())
+            {
+                return "";
+            }
+            // 形如 "host:port" 或 "http=host:port;https=host:port;socks=host:port"
+            String chosen = "";
+            for (String part : sv.group(1).split(";"))
+            {
+                int eq = part.indexOf('=');
+                if (eq < 0)
+                {
+                    if (chosen.isEmpty())
+                    {
+                        chosen = part;
+                    }
+                    continue;
+                }
+                String key = part.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                if ("https".equals(key))
+                {
+                    chosen = part.substring(eq + 1);
+                    break;
+                }
+                if ("http".equals(key) && chosen.isEmpty())
+                {
+                    chosen = part.substring(eq + 1);
+                }
+            }
+            return chosen.trim();
+        }
+        catch (Exception e)
+        {
+            return "";
+        }
+        finally
+        {
+            if (p != null)
+            {
+                p.destroy();
+            }
+        }
+    }
+
+    private static InetSocketAddress parseProxyAddress(String spec)
+    {
+        if (spec == null)
+        {
+            return null;
+        }
+        String s = spec.trim();
+        if (s.isEmpty() || "direct".equalsIgnoreCase(s) || "none".equalsIgnoreCase(s) || "off".equalsIgnoreCase(s))
+        {
+            return null;
+        }
+        int sep = s.indexOf("://");
+        if (sep >= 0)
+        {
+            String scheme = s.substring(0, sep).toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme))
+            {
+                return null;
+            }
+            s = s.substring(sep + 3);
+        }
+        int slash = s.indexOf('/');
+        if (slash >= 0)
+        {
+            s = s.substring(0, slash);
+        }
+        int at = s.lastIndexOf('@');
+        if (at >= 0)
+        {
+            s = s.substring(at + 1);
+        }
+        int colon = s.lastIndexOf(':');
+        if (colon <= 0 || colon == s.length() - 1)
+        {
+            return null;
+        }
+        String host = s.substring(0, colon).replace("[", "").replace("]", "");
+        try
+        {
+            int port = Integer.parseInt(s.substring(colon + 1));
+            if (host.isEmpty() || port <= 0 || port > 65535)
+            {
+                return null;
+            }
+            return InetSocketAddress.createUnresolved(host, port);
+        }
+        catch (NumberFormatException e)
+        {
+            return null;
+        }
+    }
+
+    /** 重签专用：外网走 currentProxy()，本机回环（sidecar 兜底）永远直连。 */
+    private static final class ResignProxySelector extends ProxySelector
+    {
+        @Override
+        public List<Proxy> select(URI uri)
+        {
+            String host = uri == null ? null : uri.getHost();
+            if (host == null || "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+                    || "::1".equals(host) || "[::1]".equals(host))
+            {
+                return List.of(Proxy.NO_PROXY);
+            }
+            InetSocketAddress addr = currentProxy();
+            if (addr == null)
+            {
+                return List.of(Proxy.NO_PROXY);
+            }
+            return List.of(new Proxy(Proxy.Type.HTTP, addr));
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress sa, IOException ioe)
+        {
+            log.warn("重签代理连接失败 host={} via={} err={}", uri == null ? "" : uri.getHost(), sa,
+                    ioe == null ? "" : ioe.toString());
+        }
     }
 
     private static String probeRatio(String ffprobe, String url)
