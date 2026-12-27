@@ -346,7 +346,8 @@ async function runRefresh(quick) {
     // DETAIL_N=0：refresh-latest 的详情阶段与后台 detail drain 抢浏览器（源站有 Cloudflare，并发只会互相拖慢），
     // 实测该阶段 spawnSync 撞 10 分钟 timeout 28 次、成功 0 次；补详情统一由后台 drain 串行做。
     // 走 runNodeScript：超时连 Chrome 进程树一起杀，不再漏孤儿。
-    const out = await runNodeScript(script, { DETAIL_N: '0', ...(base ? { BASE: base } : {}) }, 15 * 60 * 1000, 'refresh');
+    // CRAWLER=browser：列表/归档页纯 HTTP 已被 Cloudflare 挑战挡死（403），改由无头 Chrome 取回 HTML 再走同一套解析。
+    const out = await runNodeScript(script, { DETAIL_N: '0', CRAWLER: process.env.CRAWLER || 'browser', ...(base ? { BASE: base } : {}) }, 15 * 60 * 1000, 'refresh');
     console.log(new Date().toISOString(), 'refresh ok', out.trim().split('\n').slice(-2).join(' | '));
   } catch (e) {
     console.log(new Date().toISOString(), 'refresh fail', String((e && e.message) || e).slice(0, 160));
@@ -367,7 +368,7 @@ async function runRssPoll() {
       execFile(process.execPath, [new URL('./rss-poll.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
         cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
         windowsHide: true,
-        env: { ...process.env, ...(base ? { BASE: base } : {}) },
+        env: { ...process.env, HEADLESS: '1', CRAWLER: process.env.CRAWLER || 'browser', ...(base ? { BASE: base } : {}) },
         encoding: 'utf8',
         maxBuffer: 1 << 22,
         timeout: 90 * 1000,

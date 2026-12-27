@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { sql } from '../lib/db.mjs';
 import { fetchText, parseCards, mapLimit, downloadCover } from './lib/collect.mjs';
+import { openBrowser } from './lib/browser-fetch.mjs';
 
 /**
  * 分类页/首页 抓取（纯 HTTP 版）
@@ -9,7 +9,8 @@ import { fetchText, parseCards, mapLimit, downloadCover } from './lib/collect.mj
  * 2026-12-12 起默认走这条路：站点是服务端渲染，实测
  *   /category/<x>/ 35 条 529ms、首页 30 条 2.1s，
  *   条数与浏览器渲染完全一致；而浏览器每页要 goto + 固定等 1.8s + 最多 25 次滚动轮询。
- * 旧实现原样保留在 crawl-feeds.browser.mjs，站点改版/被 Cloudflare 挑战时用 CRAWLER=browser 兜底。
+ * 被 Cloudflare 挑战时用 CRAWLER=browser 兜底：无头 Chrome 只负责取回渲染后的 HTML，解析/落库仍走本文件的同一套逻辑
+ * （旧 crawl-feeds.browser.mjs 的 DOM 解析已跟不上站点改版，不再接线）。
  *
  * 行为保持与旧实现一致（仅少了两处浪费）：
  *   - 封面只给"库里还没有封面"的行下载（旧实现每轮把 550 张背景图重新解码写盘）
@@ -23,16 +24,15 @@ const PAGES = Number(process.env.PAGES || 3);
 const ONLY = process.env.ONLY || '';
 const DRY = process.env.DRY === '1';
 const CONC = Number(process.env.CRAWL_CONCURRENCY || 4);
-
-if (process.env.CRAWLER === 'browser') {
-  execFileSync(process.execPath, [path.join(HERE, 'crawl-feeds.browser.mjs')], { stdio: 'inherit', env: process.env });
-  process.exit(0);
-}
+const USE_BROWSER = process.env.CRAWLER === 'browser';
 
 const esc = (s) => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "''");
 const t0 = Date.now();
 
-const home = await fetchText(BASE + '/');
+const browser = USE_BROWSER ? await openBrowser() : null;
+const getText = (url) => (browser ? browser.text(url) : fetchText(url));
+try {
+const home = await getText(BASE + '/');
 // 分类 feed 从站点导航里取，别写死（源站会加减分类）
 const feeds = [{ name: '首页', url: BASE + '/' }];
 for (const m of home.matchAll(/<a[^>]+href="([^"]*\/category\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/g)) {
@@ -44,12 +44,13 @@ for (const m of home.matchAll(/<a[^>]+href="([^"]*\/category\/[^"]*)"[^>]*>([\s\
 console.log('feeds', feeds.length, feeds.map((f) => f.name).join(' | '));
 
 const wanted = ONLY ? feeds.filter((f) => f.name.indexOf(ONLY) >= 0) : feeds;
-const fetched = await mapLimit(wanted, CONC, async (f) => {
+// 浏览器模式只有一个页面对象，必须串行导航
+const fetched = await mapLimit(wanted, USE_BROWSER ? 1 : CONC, async (f) => {
   const pagesArr = [];
   for (let page = 1; page <= PAGES; page++) {
     const url = page === 1 ? f.url : f.url.replace(/\/$/, '') + '/page/' + page + '/';
     try {
-      pagesArr.push(parseCards(await fetchText(url)));
+      pagesArr.push(parseCards(await getText(url)));
     } catch (e) {
       console.log('  ', f.name, 'p' + page, 'fail', String((e && e.message) || e).slice(0, 80));
       break;
@@ -161,3 +162,6 @@ if (!rows.length) {
 }
 console.log(DRY ? 'DRY ' : '', 'seen', seen.size, 'inserted', inserted, 'covers', covers, '| took', Date.now() - t0 + 'ms');
 console.log(sql('select count(*) from tool_web_post;'));
+} finally {
+  if (browser) await browser.close();
+}

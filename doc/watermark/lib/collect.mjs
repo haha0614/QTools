@@ -6,8 +6,8 @@
  * 条数与浏览器渲染结果完全一致（浏览器每页要 goto + 固定等待 + 滚动轮询）。
  * 详情页仍交给 refetch-images.mjs（浏览器），正文/播放地址依赖脚本。
  *
- * 浏览器兜底：站点改版或 Cloudflare 挑战时，用 CRAWLER=browser 跑
- * crawl-feeds.browser.mjs / crawl-archives.browser.mjs（旧实现原样保留）。
+ * 浏览器兜底：站点对纯 HTTP 返回 Cloudflare 挑战时，用 CRAWLER=browser 让无头 Chrome 取回
+ * 渲染后的 HTML/XML 原文（lib/browser-fetch.mjs），解析仍用本文件这套函数；旧的 *.browser.mjs 不再接线。
  */
 
 import crypto from 'node:crypto';

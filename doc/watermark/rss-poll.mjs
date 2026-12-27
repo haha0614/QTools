@@ -1,5 +1,6 @@
 import { sql } from '../lib/db.mjs';
 import { fetchText, parseRss } from './lib/collect.mjs';
+import { openBrowser } from './lib/browser-fetch.mjs';
 
 /**
  * RSS 增量探测（2 分钟级）
@@ -9,14 +10,34 @@ import { fetchText, parseRss } from './lib/collect.mjs';
  * 输出 NEW=<id,id...> 与 SATURATED=<0|1> 给 resign-sidecar 用：
  *   - NEW 里的 id 进详情队列
  *   - SATURATED=1 表示 10 条全是新的（RSS 被截断），需要马上跑一轮完整列表
+ *
+ * 纯 HTTP 被 Cloudflare 挑战挡住：CRAWLER=browser 用无头 Chrome 取回 XML 原文再 parseRss；
+ * 未设 CRAWLER 时先试 HTTP，失败/0 条自动退回浏览器。
  */
 
 const BASE = process.env.BASE || 'https://able.nwfuhxhj.cc';
+const USE_BROWSER = process.env.CRAWLER === 'browser';
 const esc = (s) => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "''");
+
+async function fetchFeedViaBrowser() {
+  const br = await openBrowser();
+  try {
+    return await br.text(BASE + '/feed/', { timeoutMs: 60000 });
+  } finally {
+    await br.close();
+  }
+}
 
 let items = [];
 try {
-  items = parseRss(await fetchText(BASE + '/feed/', { timeoutMs: 20000 }));
+  if (!USE_BROWSER) {
+    try {
+      items = parseRss(await fetchText(BASE + '/feed/', { timeoutMs: 20000 }));
+    } catch (e) {
+      console.log('rss http fail', String((e && e.message) || e).slice(0, 100), '-> browser');
+    }
+  }
+  if (USE_BROWSER || !items.length) items = parseRss(await fetchFeedViaBrowser());
 } catch (e) {
   console.log('rss fail', String((e && e.message) || e).slice(0, 100));
   console.log('NEW=');
