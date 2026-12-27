@@ -139,6 +139,14 @@
         limit 1
     </select>
 
+    <!-- 运行状态页重签队列遥测：只要标题/封面，避免把正文一起查出来 -->
+    <select id="selectPostMeta" resultType="java.util.LinkedHashMap">
+        select id, title, cover
+        from tool_web_post
+        where id = #{id}
+        limit 1
+    </select>
+
     <!-- 播放地址是签名 HLS，只有播放代理会用到，单独取一列 -->
     <!--
       按日期跳转的定位锚点：当天在当前筛选与列表排序下最靠前的一条真实帖子。

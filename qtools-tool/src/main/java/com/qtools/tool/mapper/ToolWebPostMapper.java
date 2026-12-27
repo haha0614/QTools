@@ -30,6 +30,9 @@ public interface ToolWebPostMapper
 
     Map<String, Object> selectOne(@Param("id") Long id);
 
+    /** 只取标题/封面（运行状态页重签队列遥测用；不像 selectOne 那样带出正文） */
+    Map<String, Object> selectPostMeta(@Param("id") Long id);
+
     /** 多视频：取第 index 个播放地址（video_urls 里没有就退回 video_url） */
     String selectVideoUrl(@Param("id") Long id, @Param("index") int index);
 

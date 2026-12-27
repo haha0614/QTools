@@ -19,7 +19,10 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -28,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -113,6 +117,21 @@ public class WebResignService
 
     private final Map<String, CachedUrls> cache = new ConcurrentHashMap<>();
 
+    /** 运行状态页遥测：正在处理的重签请求 / 最近 12 条记录 / 累计成功失败（进程内存态，重启清零） */
+    private final Map<Long, Map<String, Object>> resignInflight = new ConcurrentHashMap<>();
+
+    private final Deque<Map<String, Object>> resignRecent = new ArrayDeque<>();
+
+    private final Map<Long, Map<String, Object>> postMetaCache = new ConcurrentHashMap<>();
+
+    private final AtomicLong resignSeq = new AtomicLong();
+
+    private final AtomicLong resignOk = new AtomicLong();
+
+    private final AtomicLong resignFailed = new AtomicLong();
+
+    private volatile Map<String, Object> resignLast;
+
     private final Object[] locks = new Object[LOCK_STRIPES];
 
     private final Map<Long, FreshSegments> freshSegmentsMap = new ConcurrentHashMap<>();
@@ -171,19 +190,35 @@ public class WebResignService
         {
             return null;
         }
+        long t0 = System.currentTimeMillis();
+        long seq = resignSeq.incrementAndGet();
+        Map<String, Object> inflight = new LinkedHashMap<>();
+        inflight.put("seq", Long.valueOf(seq));
+        inflight.put("id", id);
+        inflight.put("index", Integer.valueOf(index));
+        inflight.put("startedAt", Long.valueOf(t0));
+        resignInflight.put(Long.valueOf(seq), inflight);
+        boolean ok = false;
+        boolean cached = false;
+        int count = 0;
+        String error = null;
         try
         {
             String sourceUrl = postMapper.selectSourceUrl(id);
             if (sourceUrl == null || sourceUrl.isEmpty())
             {
+                error = "无源站地址";
                 return null;
             }
             Loaded loaded = loadUrls(sourceUrl, staleUrl);
             if (loaded == null || loaded.urls.isEmpty())
             {
+                error = "未取到播放地址";
                 return null;
             }
+            cached = !loaded.fresh;
             List<String> list = loaded.urls;
+            count = list.size();
             freshSegmentsMap.put(id, new FreshSegments(list.size(), System.currentTimeMillis()));
             Integer prevRaw = postMapper.countVideoUrls(id);
             int prevCount = prevRaw == null ? 0 : prevRaw;
@@ -202,21 +237,153 @@ public class WebResignService
             }
             if (index <= 0)
             {
+                ok = true;
                 return list.get(0);
             }
             if (index < list.size())
             {
                 log.info("重签成功 id={} 共{}段 取第{}段", id, list.size(), index);
+                ok = true;
                 return list.get(index);
             }
             log.warn("重签结果里没有第{}段 id={} 共{}段 库里{}段", index, id, list.size(), prevCount);
+            error = "重签结果里没有第" + index + "段（共" + list.size() + "段）";
             return null;
         }
         catch (Exception e)
         {
+            error = e.toString();
             log.warn("重签失败 id={} err={}", id, e.toString());
             return null;
         }
+        finally
+        {
+            resignInflight.remove(Long.valueOf(seq));
+            recordResign(id, index, t0, ok, cached, count, error);
+        }
+    }
+
+    /** 记一条重签遥测（成功/失败/缓存命中都在内），最近 12 条给运行状态页用。 */
+    private void recordResign(Long id, int index, long t0, boolean ok, boolean cached, int count, String error)
+    {
+        long now = System.currentTimeMillis();
+        Map<String, Object> rec = new LinkedHashMap<>();
+        rec.put("at", Long.valueOf(now));
+        rec.put("id", id);
+        rec.put("index", Integer.valueOf(index));
+        rec.put("ok", Boolean.valueOf(ok));
+        rec.put("count", Integer.valueOf(count));
+        rec.put("ms", Long.valueOf(now - t0));
+        rec.put("cached", Boolean.valueOf(cached));
+        rec.put("error", error);
+        synchronized (resignRecent)
+        {
+            resignRecent.addFirst(rec);
+            while (resignRecent.size() > 12)
+            {
+                resignRecent.removeLast();
+            }
+        }
+        resignLast = rec;
+        if (ok)
+        {
+            resignOk.incrementAndGet();
+        }
+        else
+        {
+            resignFailed.incrementAndGet();
+        }
+    }
+
+    /** 运行状态页「重签队列」用的实时遥测（正在处理的请求、最近 12 条、缓存与累计计数）。 */
+    public Map<String, Object> telemetry()
+    {
+        long now = System.currentTimeMillis();
+        List<Map<String, Object>> inflight = new ArrayList<>();
+        for (Map<String, Object> item : resignInflight.values())
+        {
+            Map<String, Object> row = new LinkedHashMap<>(item);
+            Object startedAt = row.get("startedAt");
+            row.put("waitMs", Long.valueOf(startedAt instanceof Number ? Math.max(0L, now - ((Number) startedAt).longValue()) : 0L));
+            enrichMeta(row);
+            inflight.add(row);
+        }
+        inflight.sort((x, y) -> Long.compare(((Number) x.get("startedAt")).longValue(), ((Number) y.get("startedAt")).longValue()));
+        List<Map<String, Object>> recent = new ArrayList<>();
+        synchronized (resignRecent)
+        {
+            for (Map<String, Object> rec : resignRecent)
+            {
+                Map<String, Object> row = new LinkedHashMap<>(rec);
+                enrichMeta(row);
+                recent.add(row);
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("source", "java");
+        out.put("pending", Integer.valueOf(inflight.size()));
+        out.put("inflight", inflight);
+        out.put("recent", recent);
+        Map<String, Object> lastRow = null;
+        Map<String, Object> last = resignLast;
+        if (last != null)
+        {
+            lastRow = new LinkedHashMap<>(last);
+            enrichMeta(lastRow);
+        }
+        out.put("last", lastRow);
+        out.put("done", Long.valueOf(resignOk.get()));
+        out.put("failed", Long.valueOf(resignFailed.get()));
+        out.put("cacheSize", Integer.valueOf(cache.size()));
+        out.put("cacheMax", Integer.valueOf(CACHE_MAX_ENTRIES));
+        return out;
+    }
+
+    /** 给遥测记录补 title/cover（按 post id 查，查过的缓存住；查不到保持空串） */
+    private void enrichMeta(Map<String, Object> row)
+    {
+        Object idObj = row.get("id");
+        if (!(idObj instanceof Number))
+        {
+            return;
+        }
+        Long id = Long.valueOf(((Number) idObj).longValue());
+        if (postMetaCache.size() > 2000)
+        {
+            postMetaCache.clear();
+        }
+        Map<String, Object> meta = postMetaCache.computeIfAbsent(id, this::loadPostMeta);
+        row.put("title", meta.get("title"));
+        row.put("cover", meta.get("cover"));
+    }
+
+    private Map<String, Object> loadPostMeta(Long id)
+    {
+        String title = "";
+        String cover = "";
+        try
+        {
+            Map<String, Object> m = postMapper.selectPostMeta(id);
+            if (m != null)
+            {
+                if (m.get("title") != null)
+                {
+                    title = String.valueOf(m.get("title"));
+                }
+                if (m.get("cover") != null)
+                {
+                    cover = String.valueOf(m.get("cover"));
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            log.debug("读取帖子标题/封面失败 id={} err={}", id, e.toString());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("title", title);
+        out.put("cover", cover);
+        return out;
     }
 
     private Loaded loadUrls(String sourceUrl, String staleUrl)

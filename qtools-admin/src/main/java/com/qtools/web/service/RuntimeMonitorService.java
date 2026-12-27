@@ -52,6 +52,7 @@ import org.springframework.stereotype.Service;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.qtools.tool.web.service.WebResignService;
 import com.sun.jna.Native;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Tlhelp32;
@@ -83,6 +84,14 @@ public class RuntimeMonitorService
     private volatile WatchdogTask cachedWatchdog;
     private volatile long cachedWatchdogAt;
 
+    /** Java 后端重签服务（播放重签实际由它执行，8765 sidecar 只在纯 HTTP 失败时兜底） */
+    private final WebResignService webResignService;
+
+    public RuntimeMonitorService(WebResignService webResignService)
+    {
+        this.webResignService = webResignService;
+    }
+
     @PreDestroy
     public void shutdown()
     {
@@ -99,7 +108,29 @@ public class RuntimeMonitorService
         data.put("watchdog", watchdogOverview());
         data.put("services", servicesOverview());
         data.put("system", systemOverview());
+        data.put("resign", resignOverview());
         return data;
+    }
+
+    /** Java 后端重签（WebResignService）实时遥测：正在处理的请求 / 最近 12 条 / 缓存与累计计数。 */
+    private Map<String, Object> resignOverview()
+    {
+        try
+        {
+            return webResignService.telemetry();
+        }
+        catch (Throwable t)
+        {
+            log.debug("读取重签遥测失败 {}", t.toString());
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("source", "java");
+            empty.put("pending", Integer.valueOf(0));
+            empty.put("inflight", Collections.emptyList());
+            empty.put("recent", Collections.emptyList());
+            empty.put("last", null);
+            empty.put("error", t.toString());
+            return empty;
+        }
     }
 
     /** 本机各项服务（watchdog 巡检对象）：端口监听、进程、内存，一次 netstat + 一次 tasklist 拿全。 */
