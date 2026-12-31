@@ -1,9 +1,11 @@
 package com.qtools.tool.web.controller;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +44,41 @@ public class WebPostController
 
     /** 单页上限：一次回 200 条已经够瀑布流首屏，再大只是白传 */
     private static final int SIZE_MAX = 200;
+
+    /**
+     * facets 整包缓存（2026-12-31）：facets 一次跑 6 条聚合（tags 全表回传 Java 计数 ~190ms、日期分组、两个 count…），
+     * 每次刷新页面都会并发打它，冷算 ~400ms；整包结果按 source + 屏蔽标签集合缓存 60 秒
+     * （与 WebTagStatsService 的标签统计同寿命）；屏蔽集合变化 key 变即重算。
+     * 代价：新帖入库 / 删除最多晚 60 秒才反映到筛选计数（列表本身不缓存）。
+     */
+    private static final long FACETS_CACHE_TTL_MS = 60_000L;
+    private static final int FACETS_CACHE_MAX = 64;
+
+    private final Map<String, FacetsCacheEntry> facetsCache = new ConcurrentHashMap<>();
+
+    private static final class FacetsCacheEntry
+    {
+        final long at;
+        final Map<String, Object> payload;
+
+        FacetsCacheEntry(long at, Map<String, Object> payload)
+        {
+            this.at = at;
+            this.payload = payload;
+        }
+    }
+
+    private static String facetsCacheKey(String source, List<String> blockedTags)
+    {
+        String src = source == null ? "" : source;
+        if (blockedTags == null || blockedTags.isEmpty())
+        {
+            return src + "|";
+        }
+        List<String> sorted = new ArrayList<>(blockedTags);
+        Collections.sort(sorted);
+        return src + "|" + String.join("\u0001", sorted);
+    }
 
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
@@ -153,6 +190,13 @@ public class WebPostController
         WebPostFilter filter = filterFactory.parseBase(request, authorization, ownerHeader, ownerParam);
         String source = filter.getSource();
         List<String> blockedTags = filter.getBlockTags();
+        String cacheKey = facetsCacheKey(source, blockedTags);
+        long now = System.currentTimeMillis();
+        FacetsCacheEntry hit = facetsCache.get(cacheKey);
+        if (hit != null && now - hit.at < FACETS_CACHE_TTL_MS)
+        {
+            return hit.payload;
+        }
         WebTagStatsService.TagStats stats = tagStatsService.get(source, blockedTags);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("categories", toolWebPostMapper.selectCategoryCounts(source, blockedTags));
@@ -165,6 +209,11 @@ public class WebPostController
         out.put("blockedTags", blockedTags);
         out.put("dated", toolWebPostMapper.countDated(source, blockedTags));
         out.put("total", toolWebPostMapper.countAll(source, blockedTags));
+        if (facetsCache.size() >= FACETS_CACHE_MAX)
+        {
+            facetsCache.clear();
+        }
+        facetsCache.put(cacheKey, new FacetsCacheEntry(now, out));
         log.debug("内容聚合 facets source={} categories={} tags={} tagTotal={}", source,
                 ((List<?>) out.get("categories")).size(), ((List<?>) out.get("tags")).size(), stats.size());
         return out;

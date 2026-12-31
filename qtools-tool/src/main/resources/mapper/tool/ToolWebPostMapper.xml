@@ -108,12 +108,13 @@
         <choose>
             <when test="featured == 'home'">
                 order by case when t.home_rank is null then 999999 else t.home_rank end asc,
-                         coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') desc,
-                         cast(t.source_id as unsigned) desc, t.id asc
+                         t.sort_ts desc, t.source_id_num desc, t.id asc
             </when>
             <otherwise>
-                order by coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') desc,
-                         cast(t.source_id as unsigned) desc, t.id asc
+                <!-- sort_ts / source_id_num 是 2026-12-31 加的 STORED 生成列（迁移 2026-12-31-web-post-sort-index.sql），
+                     语义与原来的 coalesce(published_full, cast(published_ts as datetime), '1970-01-01') / cast(source_id as unsigned) 完全一致；
+                     配合 idx_web_post_sort(source, sort_ts desc, source_id_num desc, id asc) 消掉 Using filesort（364ms → ~1ms） -->
+                order by t.sort_ts desc, t.source_id_num desc, t.id asc
             </otherwise>
         </choose>
         limit #{offset}, #{limit}
@@ -168,8 +169,7 @@
           and t.published_ts &gt;= cast(#{day} as date)
           and t.published_ts &lt; date_add(cast(#{day} as date), interval 1 day)
         <include refid="postConditions"/>
-        order by coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') desc,
-                 cast(t.source_id as unsigned) desc, t.id asc
+        order by t.sort_ts desc, t.source_id_num desc, t.id asc
         limit 1
     </select>
 
@@ -256,12 +256,13 @@
 
     <!-- 有内容的日期（按天计数）：前端据此把没有内容的日期置灰 -->
     <select id="selectDateCounts" resultType="java.util.LinkedHashMap">
+        <!-- group by 直接按 DATE 列（与按 date_format 分组等价），可走 idx_web_post_ts 的索引顺序：246ms → ~60ms -->
         select date_format(t.published_ts, '%Y-%m-%d') as date, count(*) as count
         from tool_web_post t
         where t.source = #{source} and t.published_ts between '1971-01-01' and '2100-01-01'
         <include refid="blockTagFilter"/>
-        group by date_format(t.published_ts, '%Y-%m-%d')
-        order by date desc
+        group by t.published_ts
+        order by t.published_ts desc
     </select>
 
     <!-- 已补进度：有真实日期的条数 / 总条数 -->
@@ -274,8 +275,8 @@
         select count(*)
         from tool_web_post t
         join (select id tid,
-                     coalesce(published_full, cast(published_ts as datetime), '1970-01-01') k,
-                     cast(source_id as unsigned) sid,
+                     sort_ts k,
+                     source_id_num sid,
                      coalesce(home_rank, 999999) rk
               from tool_web_post where id = #{postId}) x
         where t.source = #{source}
@@ -285,16 +286,16 @@
             <when test="featured == 'home'">
                 and (coalesce(t.home_rank, 999999) &gt; x.rk
                      or (coalesce(t.home_rank, 999999) = x.rk
-                         and (coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') &gt; x.k
-                              or (coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') = x.k
-                                  and (cast(t.source_id as unsigned) &gt; x.sid
-                                       or (cast(t.source_id as unsigned) = x.sid and t.id &lt; x.tid))))))
+                         and (t.sort_ts &gt; x.k
+                              or (t.sort_ts = x.k
+                                  and (t.source_id_num &gt; x.sid
+                                       or (t.source_id_num = x.sid and t.id &lt; x.tid))))))
             </when>
             <otherwise>
-                and (coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') &gt; x.k
-                     or (coalesce(t.published_full, cast(t.published_ts as datetime), '1970-01-01') = x.k
-                         and (cast(t.source_id as unsigned) &gt; x.sid
-                              or (cast(t.source_id as unsigned) = x.sid and t.id &lt; x.tid))))
+                and (t.sort_ts &gt; x.k
+                     or (t.sort_ts = x.k
+                         and (t.source_id_num &gt; x.sid
+                              or (t.source_id_num = x.sid and t.id &lt; x.tid))))
             </otherwise>
         </choose>
     </select>
@@ -313,8 +314,9 @@
         group by t.orientation
     </select>
 
+    <!-- force index：优化器默认挑 uk_web_post 回表（~210ms）；强制走 (source, published_ts) 覆盖索引（~60ms） -->
     <select id="countDated" resultType="long">
-        select count(*) from tool_web_post t
+        select count(*) from tool_web_post t force index(idx_web_post_ts)
         where t.source = #{source} and t.published_ts between '1971-01-01' and '2100-01-01'
         <include refid="blockTagFilter"/>
     </select>
