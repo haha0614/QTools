@@ -52,14 +52,28 @@ public class WebPostController
      * 代价：新帖入库 / 删除最多晚 60 秒才反映到筛选计数（列表本身不缓存）。
      */
     private static final long FACETS_CACHE_TTL_MS = 60_000L;
+    /**
+     * stale-while-revalidate（2026-12-31 追加）：TTL 过期后**不阻塞**——先回旧值，后台单线程重算，旧值最多再用 10 分钟。
+     * 原因：登录用户带 9 个屏蔽标签时 facets 冷算 ~2.7s（6 条聚合各自 find_in_set 全表扫 0.4–0.6s），
+     * 缓存一过期就整块「全部 0」卡两秒多（用户截图反馈）；后台重算完下一轮请求自动拿到新值。
+     */
+    private static final long FACETS_STALE_GRACE_MS = 10 * 60_000L;
     private static final int FACETS_CACHE_MAX = 64;
 
     private final Map<String, FacetsCacheEntry> facetsCache = new ConcurrentHashMap<>();
 
+    /** facets 后台刷新专用（单线程就够：一个 key 同时只允许一个刷新在跑） */
+    private final java.util.concurrent.ExecutorService facetsRefreshPool = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "facets-refresh");
+        t.setDaemon(true);
+        return t;
+    });
+
     private static final class FacetsCacheEntry
     {
-        final long at;
-        final Map<String, Object> payload;
+        volatile long at;
+        volatile Map<String, Object> payload;
+        final java.util.concurrent.atomic.AtomicBoolean refreshing = new java.util.concurrent.atomic.AtomicBoolean(false);
 
         FacetsCacheEntry(long at, Map<String, Object> payload)
         {
@@ -193,10 +207,40 @@ public class WebPostController
         String cacheKey = facetsCacheKey(source, blockedTags);
         long now = System.currentTimeMillis();
         FacetsCacheEntry hit = facetsCache.get(cacheKey);
-        if (hit != null && now - hit.at < FACETS_CACHE_TTL_MS)
+        if (hit != null)
         {
-            return hit.payload;
+            long age = now - hit.at;
+            if (age < FACETS_CACHE_TTL_MS)
+            {
+                return hit.payload;
+            }
+            if (age < FACETS_CACHE_TTL_MS + FACETS_STALE_GRACE_MS)
+            {
+                // 过期但在宽限期内：先把旧值还给页面（不等），后台重算完下一轮自动生效
+                refreshFacetsAsync(cacheKey, hit, source, blockedTags);
+                return hit.payload;
+            }
         }
+        Map<String, Object> out = computeFacets(source, blockedTags);
+        if (hit == null)
+        {
+            if (facetsCache.size() >= FACETS_CACHE_MAX)
+            {
+                facetsCache.clear();
+            }
+            facetsCache.put(cacheKey, new FacetsCacheEntry(System.currentTimeMillis(), out));
+        }
+        else
+        {
+            hit.payload = out;
+            hit.at = System.currentTimeMillis();
+        }
+        return out;
+    }
+
+    /** 真正跑 6 条聚合组装 facets 整包（冷算：匿名 ~0.35s；带 9 个屏蔽标签 ~2.7s） */
+    private Map<String, Object> computeFacets(String source, List<String> blockedTags)
+    {
         WebTagStatsService.TagStats stats = tagStatsService.get(source, blockedTags);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("categories", toolWebPostMapper.selectCategoryCounts(source, blockedTags));
@@ -209,14 +253,42 @@ public class WebPostController
         out.put("blockedTags", blockedTags);
         out.put("dated", toolWebPostMapper.countDated(source, blockedTags));
         out.put("total", toolWebPostMapper.countAll(source, blockedTags));
-        if (facetsCache.size() >= FACETS_CACHE_MAX)
-        {
-            facetsCache.clear();
-        }
-        facetsCache.put(cacheKey, new FacetsCacheEntry(now, out));
         log.debug("内容聚合 facets source={} categories={} tags={} tagTotal={}", source,
                 ((List<?>) out.get("categories")).size(), ((List<?>) out.get("tags")).size(), stats.size());
         return out;
+    }
+
+    /** 后台刷新 facets（单飞：同一个 entry 同时只跑一个任务） */
+    private void refreshFacetsAsync(String cacheKey, FacetsCacheEntry entry, String source, List<String> blockedTags)
+    {
+        if (!entry.refreshing.compareAndSet(false, true))
+        {
+            return;
+        }
+        try
+        {
+            facetsRefreshPool.submit(() -> {
+                try
+                {
+                    Map<String, Object> fresh = computeFacets(source, blockedTags);
+                    entry.payload = fresh;
+                    entry.at = System.currentTimeMillis();
+                }
+                catch (Exception e)
+                {
+                    log.warn("facets 后台刷新失败 key={} err={}", cacheKey, e.toString());
+                }
+                finally
+                {
+                    entry.refreshing.set(false);
+                }
+            });
+        }
+        catch (Exception e)
+        {
+            entry.refreshing.set(false);
+            log.warn("facets 后台刷新提交失败 key={} err={}", cacheKey, e.toString());
+        }
     }
 
     /**
