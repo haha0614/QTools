@@ -343,6 +343,21 @@
         limit #{limit}
     </select>
 
+    <!-- 已浏览（viewed，2026-12-31）：批量标记 / 按当前已加载的帖子反查。和 seen（点击看过）互不影响 -->
+    <insert id="addUserItems">
+        insert ignore into tool_web_user_item (owner_key, post_id, kind) values
+        <foreach collection="postIds" item="pid" separator=",">
+            (#{ownerKey}, #{pid}, #{kind})
+        </foreach>
+    </insert>
+
+    <select id="selectUserItemIdsAmong" resultType="java.lang.Long">
+        select post_id from tool_web_user_item
+        where owner_key = #{ownerKey} and kind = #{kind}
+          and post_id in
+        <foreach collection="postIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+    </select>
+
     <!-- 我的收藏 / 浏览记录：直接按 user_item 连主表，前端拿到就是可渲染的行 -->
     <select id="selectUserItems" resultType="java.util.LinkedHashMap">
         select t.id, t.source, t.source_id as sourceId, t.title, t.category, t.tags, t.cover,

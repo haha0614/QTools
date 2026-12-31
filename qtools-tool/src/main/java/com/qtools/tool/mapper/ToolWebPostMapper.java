@@ -125,6 +125,14 @@ public interface ToolWebPostMapper
     List<Long> selectUserItemIds(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
             @Param("limit") int limit);
 
+    /** 批量写入用户条目（收藏 / 看过 / 已浏览），重复忽略；调用方负责控制 postIds 非空与批量大小 */
+    int addUserItems(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
+            @Param("postIds") List<Long> postIds);
+
+    /** 给定的帖子 id 里，该 owner 已有该 kind 记录的那些（每日大赛右侧竖线：只查当前已加载的帖子） */
+    List<Long> selectUserItemIdsAmong(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
+            @Param("postIds") List<Long> postIds);
+
     /** 空闲预热重签候选：最近收藏的视频帖（按收藏时间倒序） */
     List<Long> selectWarmFavIds(@Param("limit") int limit);
 

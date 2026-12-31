@@ -1,6 +1,9 @@
 package com.qtools.tool.web.controller;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import jakarta.servlet.http.HttpServletRequest;
@@ -9,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -44,6 +48,15 @@ public class WebUserItemController
     private static final String KIND_FAV = "fav";
 
     private static final String KIND_SEEN = "seen";
+
+    /**
+     * 已浏览（2026-12-31）：每日大赛「帖子在视口内累计停留够阈值」的状态，跟账号走。
+     * 与 {@link #KIND_SEEN}（看过 = 点开详情才标记）是两套，互不影响：卡片不显示任何角标，只用于右侧竖线按行着色。
+     */
+    private static final String KIND_VIEWED = "viewed";
+
+    /** 已浏览单次批量上限（状态查询 / 上报） */
+    private static final int VIEWED_BATCH_MAX = 500;
 
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
@@ -162,6 +175,116 @@ public class WebUserItemController
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", owner != null);
         return out;
+    }
+
+    /**
+     * 查已浏览状态：{@code GET /api/tool/web/viewed-ids?ids=1,2,3} → {@code {viewed:[...]}}
+     *
+     * <p>只回答「传入的这些帖子里哪些已经记为已浏览」，不回全量：账号级已浏览会越攒越多（可能上万条），
+     * 而页面只需要给当前已加载的帖子着色（前端每次 load 后拿 rows 的 id 来问）。</p>
+     */
+    @GetMapping("/viewed-ids")
+    public Map<String, Object> viewedIds(@RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
+            @RequestParam(value = "owner", required = false) String ownerParam,
+            @RequestParam(value = "ids", required = false) String ids)
+    {
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
+        List<Long> idList = parseViewedIds(csvToList(ids));
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (owner == null || idList.isEmpty())
+        {
+            out.put("viewed", List.of());
+            return out;
+        }
+        out.put("viewed", toolWebPostMapper.selectUserItemIdsAmong(owner, KIND_VIEWED, idList));
+        return out;
+    }
+
+    /**
+     * 批量记已浏览（停留达到阈值）：{@code POST /api/tool/web/viewed}，body {@code {"ids":[1,2,3]}}
+     * （也兼容 query 参数 {@code ?ids=1,2,3}）。只写 kind=viewed，不动 seen。
+     */
+    @PostMapping("/viewed")
+    public Map<String, Object> viewed(@RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
+            @RequestParam(value = "owner", required = false) String ownerParam,
+            @RequestParam(value = "ids", required = false) String ids,
+            @RequestBody(required = false) Map<String, Object> body)
+    {
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
+        Object raw = body != null && body.get("ids") != null ? body.get("ids") : csvToList(ids);
+        List<Long> idList = parseViewedIds(raw);
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (owner == null || idList.isEmpty())
+        {
+            out.put("ok", false);
+            out.put("added", 0);
+            return out;
+        }
+        int added = toolWebPostMapper.addUserItems(owner, KIND_VIEWED, idList);
+        out.put("ok", true);
+        out.put("added", added);
+        return out;
+    }
+
+    private static List<Object> csvToList(String csv)
+    {
+        List<Object> out = new ArrayList<>();
+        if (csv == null || csv.trim().isEmpty())
+        {
+            return out;
+        }
+        for (String part : csv.split(","))
+        {
+            if (!part.trim().isEmpty())
+            {
+                out.add(part.trim());
+            }
+        }
+        return out;
+    }
+
+    /** 解析并去重正整数 id，最多 {@link #VIEWED_BATCH_MAX} 个；非法项直接丢掉 */
+    private static List<Long> parseViewedIds(Object raw)
+    {
+        LinkedHashSet<Long> set = new LinkedHashSet<>();
+        Collection<?> items = null;
+        if (raw instanceof Collection)
+        {
+            items = (Collection<?>) raw;
+        }
+        else if (raw instanceof String)
+        {
+            items = csvToList((String) raw);
+        }
+        if (items != null)
+        {
+            for (Object o : items)
+            {
+                if (o == null)
+                {
+                    continue;
+                }
+                try
+                {
+                    long v = o instanceof Number ? ((Number) o).longValue() : Long.parseLong(String.valueOf(o).trim());
+                    if (v > 0)
+                    {
+                        set.add(v);
+                    }
+                }
+                catch (NumberFormatException ignored)
+                {
+                    // 非法 id 忽略
+                }
+                if (set.size() >= VIEWED_BATCH_MAX)
+                {
+                    break;
+                }
+            }
+        }
+        return new ArrayList<>(set);
     }
 
 }
