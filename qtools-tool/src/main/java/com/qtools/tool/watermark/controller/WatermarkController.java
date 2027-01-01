@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.qtools.common.annotation.Anonymous;
+import com.qtools.common.annotation.RequiresTool;
 import com.qtools.common.core.domain.AjaxResult;
 import com.qtools.common.exception.ServiceException;
 import com.qtools.tool.watermark.config.WatermarkProperties;
@@ -31,6 +32,7 @@ import jakarta.servlet.http.HttpServletResponse;
  * @author qtools
  */
 @Anonymous
+@RequiresTool("/tool/watermark")
 @RestController
 @RequestMapping("/tool/watermark")
 public class WatermarkController

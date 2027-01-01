@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+"http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    工具可见白名单 tool_user_grant（2027-01-01 工具可见/可用权限）
+    表结构：doc/migrations/2027-01-01-tool-visibility.sql
+    说明：过期行不删（后台标灰看历史），生效口径统一是「expire_at is null or expire_at > now()」。
+-->
+<mapper namespace="com.qtools.tool.mapper.ToolGrantMapper">
+
+    <resultMap type="com.qtools.tool.domain.vo.ToolGrantRowVO" id="ToolGrantRowResult">
+        <id     property="id"         column="id"          />
+        <result property="toolId"     column="tool_id"     />
+        <result property="userId"     column="user_id"     />
+        <result property="username"   column="username"    />
+        <result property="nickname"   column="nickname"    />
+        <result property="userStatus" column="user_status" />
+        <result property="userRole"   column="user_role"   />
+        <result property="toolName"   column="tool_name"   />
+        <result property="toolRoute"  column="tool_route"  />
+        <result property="expireAt"   column="expire_at"   />
+        <result property="expired"    column="expired"     />
+        <result property="grantedBy"  column="granted_by"  />
+        <result property="createdAt"  column="created_at"  />
+    </resultMap>
+
+    <resultMap type="com.qtools.tool.domain.vo.ToolGrantUserVO" id="ToolGrantUserResult">
+        <id     property="id"       column="id"       />
+        <result property="username" column="username" />
+        <result property="nickname" column="nickname" />
+        <result property="role"     column="role"     />
+        <result property="status"   column="status"   />
+        <result property="banned"   column="banned"   />
+    </resultMap>
+
+    <select id="selectRowsByToolId" parameterType="Long" resultMap="ToolGrantRowResult">
+        select g.id, g.tool_id, g.user_id, u.username, u.nickname,
+               u.status as user_status, u.role as user_role,
+               g.expire_at, (g.expire_at is not null and g.expire_at &lt;= now()) as expired,
+               g.granted_by, g.created_at
+        from tool_user_grant g
+        left join app_user u on u.id = g.user_id
+        where g.tool_id = #{toolId}
+        order by g.created_at asc, g.id asc
+    </select>
+
+    <select id="selectRowsByUserId" parameterType="Long" resultMap="ToolGrantRowResult">
+        select g.id, g.tool_id, g.user_id,
+               t.tool_name, t.tool_route,
+               g.expire_at, (g.expire_at is not null and g.expire_at &lt;= now()) as expired,
+               g.granted_by, g.created_at
+        from tool_user_grant g
+        left join tool_info t on t.id = g.tool_id
+        where g.user_id = #{userId}
+        order by t.sort asc, g.id asc
+    </select>
+
+    <select id="selectActiveGrantedToolIds" parameterType="Long" resultType="java.lang.Long">
+        select tool_id
+        from tool_user_grant
+        where user_id = #{userId}
+          and (expire_at is null or expire_at &gt; now())
+    </select>
+
+    <select id="countActiveGrant" resultType="int">
+        select count(*)
+        from tool_user_grant
+        where user_id = #{userId}
+          and tool_id = #{toolId}
+          and (expire_at is null or expire_at &gt; now())
+    </select>
+
+    <delete id="deleteByToolId" parameterType="Long">
+        delete from tool_user_grant where tool_id = #{toolId}
+    </delete>
+
+    <delete id="deleteByToolIds" parameterType="Long">
+        delete from tool_user_grant where tool_id in
+        <foreach item="id" collection="toolIds" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </delete>
+
+    <delete id="deleteByUserId" parameterType="Long">
+        delete from tool_user_grant where user_id = #{userId}
+    </delete>
+
+    <insert id="insertGrant">
+        insert into tool_user_grant (tool_id, user_id, expire_at, granted_by)
+        values (#{toolId}, #{userId}, #{expireAt}, #{grantedBy})
+    </insert>
+
+    <select id="selectCandidateUsers" parameterType="String" resultMap="ToolGrantUserResult">
+        select id, username, nickname, role, status, banned
+        from app_user
+        <where>
+            <if test="keyword != null and keyword != ''">
+                (username like concat('%', #{keyword}, '%') or nickname like concat('%', #{keyword}, '%'))
+            </if>
+        </where>
+        order by id asc
+        limit 500
+    </select>
+
+    <select id="selectExistingUserIds" resultType="java.lang.Long">
+        select id from app_user where id in
+        <foreach item="id" collection="ids" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <select id="selectExistingToolIds" resultType="java.lang.Long">
+        select id from tool_info where id in
+        <foreach item="id" collection="ids" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <select id="countUserById" parameterType="Long" resultType="int">
+        select count(*) from app_user where id = #{userId}
+    </select>
+
+    <select id="countToolById" parameterType="Long" resultType="int">
+        select count(*) from tool_info where id = #{toolId}
+    </select>
+
+</mapper>

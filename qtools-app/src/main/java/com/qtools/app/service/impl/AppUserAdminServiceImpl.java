@@ -397,6 +397,8 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         int subtitles = jdbcTemplate.update("delete from tool_web_subtitle where owner_key = ?", ownerKey);
         int toolFavorites = jdbcTemplate.update("delete from tool_favorite where owner_key = ?", ownerKey);
         int toolVisits = jdbcTemplate.update("delete from tool_visit where owner_key = ?", ownerKey);
+        // 2027-01-01 工具可见权限：删账号时同步清掉工具白名单行，避免留下指向不存在用户的孤儿授权
+        int toolGrants = jdbcTemplate.update("delete from tool_user_grant where user_id = ?", id);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", true);
@@ -413,6 +415,7 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         cascaded.put("subtitles", subtitles);
         cascaded.put("toolFavorites", toolFavorites);
         cascaded.put("toolVisits", toolVisits);
+        cascaded.put("toolGrants", toolGrants);
         result.put("cascaded", cascaded);
         result.put("updatedBy", operatorId);
         return result;

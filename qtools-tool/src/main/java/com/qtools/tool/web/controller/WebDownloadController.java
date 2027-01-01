@@ -35,6 +35,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.qtools.common.annotation.Anonymous;
+import com.qtools.common.annotation.RequiresTool;
 import com.qtools.tool.mapper.ToolWebPostMapper;
 
 /**
@@ -47,6 +48,7 @@ import com.qtools.tool.mapper.ToolWebPostMapper;
  * @author qtools
  */
 @Anonymous
+@RequiresTool("/tool/mrds")
 @RestController
 @RequestMapping("/tool/web")
 public class WebDownloadController

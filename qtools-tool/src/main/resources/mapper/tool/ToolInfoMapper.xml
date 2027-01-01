@@ -3,9 +3,9 @@
 PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
 "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <!--
-    工具信息表 tool_info 映射文件。
-    仅提供前台公开接口所需的"正常状态工具列表"查询，V1 不做完整 CRUD。
+    工具信息表 tool_info 映射文件（用户端公开接口用）。
     下划线字段 <-> 驼峰属性 通过下面的 resultMap 完成映射。
+    2027-01-01：加 visibility（0公开 / 1登录可见 / 2指定用户），过滤规则在 ToolAccessService 里统一裁决。
 -->
 <mapper namespace="com.qtools.tool.mapper.ToolInfoMapper">
 
@@ -18,21 +18,30 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         <result property="category"   column="category"    />
         <result property="sort"       column="sort"        />
         <result property="status"     column="status"      />
+        <result property="visibility" column="visibility"  />
         <result property="createTime" column="create_time" />
         <result property="updateTime" column="update_time" />
     </resultMap>
 
     <!-- 公共查询列 -->
     <sql id="selectToolInfoVo">
-        select id, tool_name, tool_desc, tool_route, icon, category, sort, status, create_time, update_time
+        select id, tool_name, tool_desc, tool_route, icon, category, sort, status, visibility, create_time, update_time
         from tool_info
     </sql>
 
-    <!-- 查询正常状态（status = '0'）的工具列表，按 sort 升序 -->
+    <!-- 查询正常状态（status = '0'）的工具列表，按 sort 升序（可见性过滤在 Service 层做，工具量小） -->
     <select id="selectEnabledToolList" resultMap="ToolInfoResult">
         <include refid="selectToolInfoVo"/>
         where status = '0'
         order by sort asc, id asc
+    </select>
+
+    <!-- 按前端访问路由查单个工具（含停用记录，用于区分「不存在」与「已停用」） -->
+    <select id="selectToolByRoute" parameterType="String" resultMap="ToolInfoResult">
+        <include refid="selectToolInfoVo"/>
+        where tool_route = #{route}
+        order by id asc
+        limit 1
     </select>
 
 </mapper>

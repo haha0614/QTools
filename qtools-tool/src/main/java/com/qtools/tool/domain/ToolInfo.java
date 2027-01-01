@@ -46,6 +46,10 @@ public class ToolInfo extends BaseEntity
     @JsonProperty("status")
     private String status;
 
+    /** 可见范围（0公开，含未登录 / 1登录可见 / 2指定用户——靠 tool_user_grant 白名单，owner 豁免） */
+    @JsonProperty("visibility")
+    private String visibility;
+
     /**
      * 累计访问次数：来自 tool_visit 的统计值，不是 tool_info 的列，
      * 仅在管理端列表/详情查询时由 SQL 子查询填充（用于工具维护页展示热度）。
@@ -133,6 +137,16 @@ public class ToolInfo extends BaseEntity
         this.status = status;
     }
 
+    public String getVisibility()
+    {
+        return visibility;
+    }
+
+    public void setVisibility(String visibility)
+    {
+        this.visibility = visibility;
+    }
+
     public Long getVisitCount()
     {
         return visitCount;
@@ -147,6 +161,6 @@ public class ToolInfo extends BaseEntity
     public String toString()
     {
         return "ToolInfo [id=" + id + ", toolName=" + toolName + ", toolDesc=" + toolDesc + ", toolRoute=" + toolRoute
-                + ", icon=" + icon + ", sort=" + sort + ", status=" + status + "]";
+                + ", icon=" + icon + ", sort=" + sort + ", status=" + status + ", visibility=" + visibility + "]";
     }
 }

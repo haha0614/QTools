@@ -1,6 +1,7 @@
 package com.qtools.tool.web.controller;
 
 import com.qtools.common.annotation.Anonymous;
+import com.qtools.common.annotation.RequiresTool;
 import com.qtools.tool.mapper.ToolWebSubtitleMapper;
 import com.qtools.tool.web.subtitle.WebSubtitleService;
 import com.qtools.tool.web.support.WebOwnerResolver;
@@ -37,6 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * @author qtools
  */
+@RequiresTool("/tool/mrds")
 @RestController
 @RequestMapping("/tool/web/subtitle")
 public class WebSubtitleController

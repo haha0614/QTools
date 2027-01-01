@@ -3,9 +3,11 @@ package com.qtools.tool.service.impl;
 import java.util.List;
 import com.qtools.common.utils.DateUtils;
 import com.qtools.tool.mapper.ToolAdminMapper;
+import com.qtools.tool.mapper.ToolGrantMapper;
 import com.qtools.tool.service.IToolAdminService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import com.qtools.tool.mapper.ToolInfoMapper;
 import com.qtools.tool.domain.ToolInfo;
 import com.qtools.tool.service.IToolInfoService;
@@ -21,6 +23,10 @@ public class ToolAdminServiceImpl implements IToolAdminService
 {
     @Autowired
     private ToolAdminMapper toolAdminMapper;
+
+    /** 2027-01-01 可见权限：删工具时同步清掉它的白名单行，避免留孤儿授权 */
+    @Autowired
+    private ToolGrantMapper toolGrantMapper;
 
     /**
      * 查询工具信息
@@ -79,8 +85,13 @@ public class ToolAdminServiceImpl implements IToolAdminService
      * @return 结果
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int deleteToolInfoByIds(Long[] ids)
     {
+        if (ids != null && ids.length > 0)
+        {
+            toolGrantMapper.deleteByToolIds(ids);
+        }
         return toolAdminMapper.deleteToolInfoByIds(ids);
     }
 
@@ -91,8 +102,13 @@ public class ToolAdminServiceImpl implements IToolAdminService
      * @return 结果
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int deleteToolInfoById(Long id)
     {
+        if (id != null)
+        {
+            toolGrantMapper.deleteByToolId(id);
+        }
         return toolAdminMapper.deleteToolInfoById(id);
     }
 }
