@@ -4,11 +4,14 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -43,6 +46,8 @@ import com.qtools.common.security.IAppRoleResolver;
 @Service
 public class AppUserAdminServiceImpl implements IAppUserAdminService
 {
+    private static final Logger log = LoggerFactory.getLogger(AppUserAdminServiceImpl.class);
+
     /** 单页上限：防止 size=100000 拉全表 */
     private static final int SIZE_MAX = 100;
 
@@ -110,9 +115,11 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
             if (offset < total)
             {
                 List<AppUser> users = appUserMapper.selectPage(statusValue, bannedValue, keywordValue, offset, sizeValue);
+                Map<Long, Map<String, Object>> toolAccessByUser = buildToolAccess(users);
                 for (AppUser user : users)
                 {
                     Map<String, Object> view = adminView(user);
+                    view.put("toolAccess", toolAccessByUser.get(user.getId()));
                     rows.add(view);
                 }
             }
@@ -143,11 +150,31 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
     {
         AppUser user = requireUser(id);
         Map<String, Object> view = adminView(user);
-        // 详情带 avatar（编辑资料要显示当前头像），列表不带：MEDIUMTEXT 可能有 512KB，不能出现在每行
-        view.put("avatar", user.getAvatar());
+        // 2027-01-01：概览页给 QTools 当前真实可查的四项统计（旧 QMedia 的收藏/播放列表/视频已下线）
+        Map<String, Object> userStats = jdbcTemplate.queryForMap(
+                "select "
+                        + "(select count(*) from tool_web_user_item where owner_key = ? and kind = 'fav') as content_fav, "
+                        + "(select count(*) from tool_web_user_item where owner_key = ? and kind = 'seen') as content_seen, "
+                        + "(select count(*) from tool_visit where owner_key = ?) as tool_visit, "
+                        + "(select count(*) from tool_favorite where owner_key = ?) as tool_fav",
+                "u:" + id, "u:" + id, "u:" + id, "u:" + id);
+        view.put("contentFavoriteCount", count(userStats, "content_fav"));
+        view.put("contentSeenCount", count(userStats, "content_seen"));
+        view.put("toolVisitCount", count(userStats, "tool_visit"));
+        view.put("toolFavoriteCount", count(userStats, "tool_fav"));
+        // 审核人富信息（sys_user + 角色 + 部门）；sys_user 被删时 reviewer 为 null，前端按 reviewedBy 兜底
+        view.put("reviewer", loadReviewer(user.getReviewedBy()));
+        Map<Long, Map<String, Object>> toolAccessByUser = buildToolAccess(Collections.singletonList(user));
+        view.put("toolAccess", toolAccessByUser.get(user.getId()));
+        // 登录身份只保留有区分度的绑定方式：username 与基本信息里的用户名重复，不在详情里重复展示
         List<Map<String, Object>> identities = new ArrayList<>();
         for (AppUserIdentity identity : appUserIdentityMapper.selectByUserId(id))
         {
+            String type = identity.getType();
+            if (type == null || "username".equalsIgnoreCase(type))
+            {
+                continue;
+            }
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("type", identity.getType());
             item.put("identifier", identity.getIdentifier());
@@ -232,7 +259,7 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         String avatar = null;
         if (setAvatar)
         {
-            avatar = text(body.get("avatar"));
+            avatar = emptyToNull(text(body.get("avatar")));
             if (avatar != null && avatar.length() > AVATAR_MAX)
             {
                 throw AppException.badRequest("头像过大（上限 512KB）");
@@ -589,6 +616,8 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         view.put("id", user.getId());
         view.put("username", user.getUsername());
         view.put("nickname", user.getNickname());
+        // 列表「用户」列要显示头像（上传控件保存的是 /profile/upload/... 短路径，不是旧 base64）
+        view.put("avatar", user.getAvatar());
         view.put("status", user.getStatus());
         view.put("statusText", statusText(user.getStatus()));
         // P5.89：两档角色（user 普通用户 / owner 站长）—— 管理端列表「角色」列与行内切换读它
@@ -613,11 +642,185 @@ public class AppUserAdminServiceImpl implements IAppUserAdminService
         view.put("reviewedAt", format(user.getReviewedAt()));
         view.put("reviewedBy", user.getReviewedBy());
         view.put("hasPassword", user.getPasswordHash() != null && !user.getPasswordHash().isEmpty());
-        // 媒体站已独立为 QMedia，旧的收藏 / 播放列表 / 视频统计已下线：键保留、值恒为 null（不是 0）
-        view.put("favoriteCount", null);
-        view.put("playlistCount", null);
-        view.put("videoCount", null);
         return view;
+    }
+
+    /** 审核人信息：sys_user + sys_role + sys_dept；找不到时返回 null（前端按 reviewedBy 兜底） */
+    private Map<String, Object> loadReviewer(Long reviewedBy)
+    {
+        if (reviewedBy == null)
+        {
+            return null;
+        }
+        List<Map<String, Object>> users = jdbcTemplate.queryForList(
+                "select u.user_id as id, u.user_name as user_name, u.nick_name as nick_name, u.avatar as avatar, "
+                        + "d.dept_name as dept_name from sys_user u "
+                        + "left join sys_dept d on d.dept_id = u.dept_id where u.user_id = ?",
+                reviewedBy);
+        if (users.isEmpty())
+        {
+            return null;
+        }
+        Map<String, Object> row = users.get(0);
+        List<String> roleNames = jdbcTemplate.queryForList(
+                "select r.role_name from sys_user_role ur join sys_role r on r.role_id = ur.role_id "
+                        + "where ur.user_id = ? order by r.role_sort asc, r.role_id asc",
+                String.class, reviewedBy);
+        Map<String, Object> reviewer = new LinkedHashMap<>();
+        reviewer.put("id", toLong(row.get("id")));
+        reviewer.put("userName", row.get("user_name"));
+        reviewer.put("nickName", row.get("nick_name"));
+        reviewer.put("avatar", row.get("avatar"));
+        reviewer.put("roleNames", roleNames);
+        reviewer.put("roleText", String.join("、", roleNames));
+        reviewer.put("deptName", row.get("dept_name"));
+        return reviewer;
+    }
+
+    /**
+     * 用户列表 / 详情共用的工具可见权限摘要（一次查工具汇总 + 一次查本页用户的专属授权，避免逐行 N+1）。
+     * 站长：totalCount 即全部可用工具数；普通用户：公开/登录可见计数 + visibility=2 的专属授权明细（含过期）。
+     */
+    private Map<Long, Map<String, Object>> buildToolAccess(List<AppUser> users)
+    {
+        Map<Long, Map<String, Object>> result = new HashMap<>();
+        if (users == null || users.isEmpty())
+        {
+            return result;
+        }
+        long totalCount = 0L;
+        long publicCount = 0L;
+        long loginCount = 0L;
+        long grantCount = 0L;
+        try
+        {
+            Map<String, Object> summary = jdbcTemplate.queryForMap(
+                    "select count(*) as total_count, "
+                            + "ifnull(sum(case when visibility is null or visibility = '' or visibility = '0' then 1 else 0 end), 0) as public_count, "
+                            + "ifnull(sum(case when visibility = '1' then 1 else 0 end), 0) as login_count, "
+                            + "ifnull(sum(case when visibility = '2' then 1 else 0 end), 0) as grant_count "
+                            + "from tool_info where status = '0'");
+            totalCount = toLong(summary.get("total_count"));
+            publicCount = toLong(summary.get("public_count"));
+            loginCount = toLong(summary.get("login_count"));
+            grantCount = toLong(summary.get("grant_count"));
+        }
+        catch (RuntimeException e)
+        {
+            log.warn("查询工具可见权限汇总失败，列表按 0 兜底: {}", e.toString());
+        }
+
+        List<Long> userIds = new ArrayList<>();
+        for (AppUser user : users)
+        {
+            if (user != null && user.getId() != null)
+            {
+                userIds.add(user.getId());
+            }
+        }
+        Map<Long, List<Map<String, Object>>> specificByUser = new HashMap<>();
+        if (!userIds.isEmpty())
+        {
+            try
+            {
+                StringBuilder placeholders = new StringBuilder();
+                for (int i = 0; i < userIds.size(); i++)
+                {
+                    if (i > 0)
+                    {
+                        placeholders.append(',');
+                    }
+                    placeholders.append('?');
+                }
+                List<Object> args = new ArrayList<>(userIds);
+                List<Map<String, Object>> grantRows = jdbcTemplate.queryForList(
+                        "select g.user_id as user_id, t.id as tool_id, t.tool_name as tool_name, "
+                                + "t.tool_route as tool_route, date_format(g.expire_at, '%Y-%m-%d %H:%i:%s') as expire_at, "
+                                + "case when g.expire_at is not null and g.expire_at <= now() then 1 else 0 end as expired "
+                                + "from tool_user_grant g inner join tool_info t on t.id = g.tool_id "
+                                + "where g.user_id in (" + placeholders + ") and t.visibility = '2' and t.status = '0' "
+                                + "order by t.sort asc, g.id asc",
+                        args.toArray());
+                for (Map<String, Object> row : grantRows)
+                {
+                    Long uid = toLong(row.get("user_id"));
+                    if (uid == null)
+                    {
+                        continue;
+                    }
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("toolId", toLong(row.get("tool_id")));
+                    item.put("toolName", row.get("tool_name"));
+                    item.put("toolRoute", row.get("tool_route"));
+                    item.put("expireAt", row.get("expire_at"));
+                    item.put("expired", toFlag(row.get("expired")));
+                    specificByUser.computeIfAbsent(uid, k -> new ArrayList<>()).add(item);
+                }
+            }
+            catch (RuntimeException e)
+            {
+                log.warn("查询用户专属工具授权失败，按空明细兜底: {}", e.toString());
+            }
+        }
+
+        for (AppUser user : users)
+        {
+            if (user == null || user.getId() == null)
+            {
+                continue;
+            }
+            boolean owner = IAppRoleResolver.ROLE_OWNER.equals(roleOf(user));
+            Map<String, Object> access = new LinkedHashMap<>();
+            access.put("owner", owner);
+            access.put("totalCount", totalCount);
+            access.put("publicCount", publicCount);
+            access.put("loginCount", loginCount);
+            access.put("grantCount", grantCount);
+            List<Map<String, Object>> specific = owner
+                    ? new ArrayList<Map<String, Object>>()
+                    : specificByUser.getOrDefault(user.getId(), new ArrayList<Map<String, Object>>());
+            access.put("specific", specific);
+            result.put(user.getId(), access);
+        }
+        return result;
+    }
+
+    private static long toLong(Object value)
+    {
+        if (value instanceof Number)
+        {
+            return ((Number) value).longValue();
+        }
+        if (value == null)
+        {
+            return 0L;
+        }
+        try
+        {
+            return Long.parseLong(String.valueOf(value).trim());
+        }
+        catch (NumberFormatException e)
+        {
+            return 0L;
+        }
+    }
+
+    private static boolean toFlag(Object value)
+    {
+        if (value instanceof Boolean)
+        {
+            return (Boolean) value;
+        }
+        if (value instanceof Number)
+        {
+            return ((Number) value).intValue() != 0;
+        }
+        if (value == null)
+        {
+            return false;
+        }
+        String text = String.valueOf(value).trim();
+        return "1".equals(text) || "true".equalsIgnoreCase(text);
     }
 
     /** 角色归一化（P5.89）：空 / 脏值一律普通用户 */
