@@ -133,6 +133,13 @@ public interface ToolWebPostMapper
     List<Long> selectUserItemIdsAmong(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
             @Param("postIds") List<Long> postIds);
 
+    /** 跨设备阅读位置：上次看到 last_seen / 上次浏览位置 anchor（post_id=0 为清除墓碑，at_ms 最新覆盖） */
+    Map<String, Object> selectUserPosition(@Param("ownerKey") String ownerKey, @Param("kind") String kind);
+
+    int upsertUserPosition(@Param("ownerKey") String ownerKey, @Param("kind") String kind,
+            @Param("postId") Long postId, @Param("title") String title,
+            @Param("pageNo") Integer pageNo, @Param("topPx") Integer topPx, @Param("atMs") Long atMs);
+
     /** 空闲预热重签候选：最近收藏的视频帖（按收藏时间倒序） */
     List<Long> selectWarmFavIds(@Param("limit") int limit);
 

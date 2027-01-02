@@ -358,6 +358,20 @@
         <foreach collection="postIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
     </select>
 
+    <!-- 跨设备阅读位置（2027-01-02）：last_seen / anchor；post_id=0 为清除墓碑，at_ms 最新覆盖 -->
+    <select id="selectUserPosition" resultType="java.util.LinkedHashMap">
+        select post_id as id, title, page_no as page, top_px as top, at_ms as at
+        from tool_web_user_position
+        where owner_key = #{ownerKey} and kind = #{kind}
+    </select>
+
+    <insert id="upsertUserPosition">
+        insert into tool_web_user_position (owner_key, kind, post_id, title, page_no, top_px, at_ms, updated_at)
+        values (#{ownerKey}, #{kind}, #{postId}, #{title}, #{pageNo}, #{topPx}, #{atMs}, now())
+        on duplicate key update post_id = values(post_id), title = values(title),
+          page_no = values(page_no), top_px = values(top_px), at_ms = values(at_ms), updated_at = now()
+    </insert>
+
     <!-- 我的收藏 / 浏览记录：直接按 user_item 连主表，前端拿到就是可渲染的行 -->
     <select id="selectUserItems" resultType="java.util.LinkedHashMap">
         select t.id, t.source, t.source_id as sourceId, t.title, t.category, t.tags, t.cover,

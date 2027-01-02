@@ -60,6 +60,11 @@ public class WebUserItemController
     /** 已浏览单次批量上限（状态查询 / 上报） */
     private static final int VIEWED_BATCH_MAX = 500;
 
+    /** 跨设备阅读位置：上次看到 / 上次浏览位置（滚动锚点） */
+    private static final String KIND_LAST_SEEN = "last_seen";
+
+    private static final String KIND_ANCHOR = "anchor";
+
     @Autowired
     private ToolWebPostMapper toolWebPostMapper;
 
@@ -228,6 +233,153 @@ public class WebUserItemController
         out.put("ok", true);
         out.put("added", added);
         return out;
+    }
+
+    /**
+     * 跨设备阅读位置：{@code GET /api/tool/web/position} → {@code {ok, lastSeen, lastSeenAt, anchor, anchorAt}}
+     *
+     * <p>lastSeen / anchor 为 null 表示当前没有（或已被清除）；对应的 *At 是服务端保存的时间戳，
+     * 前端用它与本地 localStorage 比较，at 大的赢（清除也是墓碑，同样带时间戳）。</p>
+     */
+    @GetMapping("/position")
+    public Map<String, Object> position(@RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
+            @RequestParam(value = "owner", required = false) String ownerParam)
+    {
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (owner == null)
+        {
+            out.put("ok", false);
+            return out;
+        }
+        Map<String, Object> last = toolWebPostMapper.selectUserPosition(owner, KIND_LAST_SEEN);
+        Map<String, Object> anchor = toolWebPostMapper.selectUserPosition(owner, KIND_ANCHOR);
+        out.put("ok", true);
+        out.put("lastSeen", toPosition(last, true));
+        out.put("lastSeenAt", positionAt(last));
+        out.put("anchor", toPosition(anchor, false));
+        out.put("anchorAt", positionAt(anchor));
+        return out;
+    }
+
+    /**
+     * 保存 / 清除阅读位置：{@code POST /api/tool/web/position}
+     * body {@code {kind:'last_seen'|'anchor', data:{id,title,page?,top?,at?}}}；data 为 null/缺省表示清除，
+     * 可带 at（清除时间戳）。写入 post_id=0 的墓碑行，供其他设备按 at 最新覆盖。
+     */
+    @PostMapping("/position")
+    public Map<String, Object> savePosition(@RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Ms-Owner", required = false) String ownerHeader,
+            @RequestParam(value = "owner", required = false) String ownerParam,
+            @RequestBody(required = false) Map<String, Object> body)
+    {
+        String owner = webOwnerResolver.resolveStrict(authorization, ownerHeader, ownerParam);
+        Map<String, Object> out = new LinkedHashMap<>();
+        String kind = body != null && body.get("kind") != null ? String.valueOf(body.get("kind")) : "";
+        if (owner == null || !(KIND_LAST_SEEN.equals(kind) || KIND_ANCHOR.equals(kind)))
+        {
+            out.put("ok", false);
+            return out;
+        }
+        Object rawData = body.get("data");
+        long fallbackAt = parseLong(body.get("at"), System.currentTimeMillis());
+        if (!(rawData instanceof Map))
+        {
+            long at = fallbackAt > 0 ? fallbackAt : System.currentTimeMillis();
+            toolWebPostMapper.upsertUserPosition(owner, kind, 0L, "", null, null, at);
+            out.put("ok", true);
+            out.put("cleared", true);
+            out.put("at", at);
+            return out;
+        }
+        Map<?, ?> data = (Map<?, ?>) rawData;
+        Long postId = parseLongObj(data.get("id"));
+        if (postId == null || postId <= 0)
+        {
+            out.put("ok", false);
+            return out;
+        }
+        String title = data.get("title") == null ? "" : String.valueOf(data.get("title")).trim();
+        if (title.length() > 500)
+        {
+            title = title.substring(0, 500);
+        }
+        Integer pageNo = null;
+        Integer topPx = null;
+        if (KIND_ANCHOR.equals(kind))
+        {
+            pageNo = parseLongObj(data.get("page")) == null ? 1 : Math.max(1, parseLongObj(data.get("page")).intValue());
+            Long topRaw = parseLongObj(data.get("top"));
+            topPx = topRaw == null ? 0 : (int) Math.max(-100000, Math.min(100000, topRaw));
+        }
+        long at = parseLong(data.get("at"), System.currentTimeMillis());
+        if (at <= 0)
+        {
+            at = System.currentTimeMillis();
+        }
+        toolWebPostMapper.upsertUserPosition(owner, kind, postId, title, pageNo, topPx, at);
+        out.put("ok", true);
+        out.put("kind", kind);
+        out.put("at", at);
+        return out;
+    }
+
+    private static Map<String, Object> toPosition(Map<String, Object> row, boolean lastSeen)
+    {
+        if (row == null || row.isEmpty())
+        {
+            return null;
+        }
+        Long id = parseLongObj(row.get("id"));
+        if (id == null || id <= 0)
+        {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", id);
+        out.put("title", row.get("title") == null ? "" : String.valueOf(row.get("title")));
+        out.put("at", parseLong(row.get("at"), 0L));
+        if (!lastSeen)
+        {
+            Long page = parseLongObj(row.get("page"));
+            Long top = parseLongObj(row.get("top"));
+            out.put("page", page == null ? 1 : page.intValue());
+            out.put("top", top == null ? 0 : top.intValue());
+        }
+        return out;
+    }
+
+    private static long positionAt(Map<String, Object> row)
+    {
+        return row == null || row.isEmpty() ? 0L : parseLong(row.get("at"), 0L);
+    }
+
+    private static Long parseLongObj(Object raw)
+    {
+        if (raw == null)
+        {
+            return null;
+        }
+        try
+        {
+            if (raw instanceof Number)
+            {
+                return ((Number) raw).longValue();
+            }
+            long v = Long.parseLong(String.valueOf(raw).trim());
+            return v;
+        }
+        catch (NumberFormatException ignored)
+        {
+            return null;
+        }
+    }
+
+    private static long parseLong(Object raw, long fallback)
+    {
+        Long v = parseLongObj(raw);
+        return v == null ? fallback : v;
     }
 
     private static List<Object> csvToList(String csv)
